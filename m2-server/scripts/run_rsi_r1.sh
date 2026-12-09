@@ -14,11 +14,18 @@ set -euo pipefail
 
 VARIANT=${VARIANT:-r1_all}
 MODEL=${MODEL:-qwen2.5-coder:14b}
+BACKEND=${BACKEND:-ollama}
 TICKETS=${TICKETS:-data/tickets_rsi_heldout.jsonl}
 MAX_TOOL_STEPS=${MAX_TOOL_STEPS:-6}
 CARDS=${CARDS:-data/experience_cards.jsonl}
 PLAYBOOKS=${PLAYBOOKS:-data/playbooks.jsonl}
 NO_CARDS=${NO_CARDS:-0}
+
+if [ "$BACKEND" = "ollama" ]; then
+  BASE_URL=${BASE_URL:-http://localhost:11434}
+else
+  BASE_URL=${BASE_URL:-http://localhost:8000/v1}
+fi
 
 case "$VARIANT" in
   r1_all)   OUT_RUN=${RUN:-m4_r1_all} ;;
@@ -29,7 +36,7 @@ case "$VARIANT" in
 esac
 
 export RUN="$OUT_RUN"
-export TICKETS MODEL MAX_TOOL_STEPS CARDS PLAYBOOKS NO_CARDS
+export TICKETS MODEL BACKEND BASE_URL MAX_TOOL_STEPS CARDS PLAYBOOKS NO_CARDS
 export PROMPT_VERSION=${PROMPT_VERSION:-m2.v5}
 
 echo "variant=$VARIANT run=$RUN model=$MODEL tickets=$TICKETS"
