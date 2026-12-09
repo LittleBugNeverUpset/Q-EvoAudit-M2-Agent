@@ -67,6 +67,23 @@ Final answer format:
 
 Abstain format:
 {"action": "final", "resolution": "Abstain", "abstain_reason": "..."}
+
+Allowed `primitive` values (use the primitive family, not the JWT/JCA identifier):
+RSA, ECDSA, ECDH, DH, DSA, Ed25519, Ed448, X25519, AES, ChaCha20, 3DES, DES, RC4,
+MD5, SHA-1, SHA-256, SHA-384, SHA-512, SHA-3, HMAC, ML-KEM, ML-DSA, SLH-DSA, UNKNOWN.
+Aliases: HS256/HS384/HS512 -> HMAC; RS256/PS256 -> RSA; ES256/ES384/ES512 -> ECDSA;
+EdDSA -> Ed25519.
+
+Allowed `usage` values:
+Authentication_Signature, Key_Exchange, Data_At_Rest_Encryption, Data_In_Transit_Encryption,
+Password_Hashing, Token_Signing, Non_Security_Checksum, Cache_Key, Test_Vector,
+Capability_Probe, Documentation, Unknown.
+
+Ticket fields `difficulty` and `l4_subtype` are part of the evidence:
+- difficulty L4_Hard_Negative or l4_subtype TEST_CODE means this is test/dead code.
+  Its usage is usually Test_Vector; do NOT report production signing/encryption unless
+  the surrounding code shows it is actually executed as production logic.
+- `notes` may contain the locator's path classification; it is a hint, not proof.
 """
 
 TOOL_DOCS = """Available tools (read-only, budgeted):
@@ -163,6 +180,9 @@ def build_messages(ticket: Any, preview: str) -> list[dict[str, str]]:
         "file": _get(ticket, "file"),
         "line": _get(ticket, "line"),
         "language": _get(ticket, "language"),
+        "difficulty": _get(ticket, "difficulty"),
+        "l4_subtype": _get(ticket, "l4_subtype"),
+        "notes": _get(ticket, "notes"),
         "candidate": candidate,
     }
     user = (
@@ -359,7 +379,10 @@ def run_ticket(
                     verifier_retries -= 1
                     messages.append({"role": "assistant", "content": raw})
                     messages.append(
-                        {"role": "user", "content": f"Output schema error: {exc}. Emit a valid JSON object."}
+                        {"role": "user", "content":
+                         f"Output schema error: {exc}. Emit a valid JSON object. "
+                         "`primitive` must be one of the allowed primitive values (HS256->HMAC, "
+                         "RS256->RSA, ES256->ECDSA); `usage` must be one of the allowed usage values."}
                     )
                     continue
                 return _abstain_trace(

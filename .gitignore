@@ -1,0 +1,8 @@
+# Code checkout artifacts (never committed)
+m2-server/repos/
+m2-server/.venv/
+**/__pycache__/
+**/.pytest_cache/
+*.egg-info/
+
+# Results are tracked on purpose: they are synced via git.

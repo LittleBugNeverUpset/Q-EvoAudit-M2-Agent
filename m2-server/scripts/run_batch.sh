@@ -1,18 +1,27 @@
 #!/usr/bin/env bash
-# Generic batch run.
-#   TICKETS=data/tickets_dev.jsonl OUT=traces_dev.jsonl LIMIT=20 bash scripts/run_batch.sh
+# Batch run. Outputs go to ../results/<RUN>/ by default (separate from code).
+#
+#   RUN=pilot2 TICKETS=data/tickets_dev.jsonl LIMIT=20 MAX_TOOL_STEPS=6 \
+#   MODEL=Qwen/Qwen2.5-Coder-14B-Instruct-AWQ bash scripts/run_batch.sh
 set -euo pipefail
 
 REPO_ROOT=${REPO_ROOT:-repos}
 TICKETS=${TICKETS:-data/tickets_dev.jsonl}
-OUT=${OUT:-traces.jsonl}
+RUN=${RUN:-run_$(date +%Y%m%d_%H%M%S)}
+RESULTS_DIR=${RESULTS_DIR:-../results}
+OUT=${OUT:-$RESULTS_DIR/$RUN/traces.jsonl}
+RUN_DIR=$(dirname "$OUT")
 LIMIT=${LIMIT:-0}
 BACKEND=${BACKEND:-openai}
 BASE_URL=${BASE_URL:-http://localhost:8000/v1}
 MODEL=${MODEL:-Qwen/Qwen2.5-Coder-14B-Instruct-AWQ}
 JSON_MODE=${JSON_MODE:-schema}
+MAX_TOOL_STEPS=${MAX_TOOL_STEPS:-4}
 
-META="${OUT%.jsonl}.meta.txt"
+mkdir -p "$RUN_DIR"
+META="$RUN_DIR/meta.txt"
+SUMMARY="$RUN_DIR/summary.json"
+
 {
   echo "date: $(date -Is)"
   echo "host: $(hostname)"
@@ -25,13 +34,14 @@ META="${OUT%.jsonl}.meta.txt"
   echo "tickets: $TICKETS"
   echo "limit: $LIMIT"
   echo "json_mode: $JSON_MODE"
+  echo "max_tool_steps: $MAX_TOOL_STEPS"
 } > "$META"
 
 ARGS=(--tickets "$TICKETS" --repo-root "$REPO_ROOT" --out "$OUT"
       --backend "$BACKEND" --base-url "$BASE_URL" --model "$MODEL"
-      --json-mode "$JSON_MODE" --model-hash "${MODEL_HASH:-unknown}"
-      --model-quant "${MODEL_QUANT:-unknown}")
+      --json-mode "$JSON_MODE" --max-tool-steps "$MAX_TOOL_STEPS"
+      --model-hash "${MODEL_HASH:-unknown}" --model-quant "${MODEL_QUANT:-unknown}")
 if [ "$LIMIT" != "0" ]; then ARGS+=(--limit "$LIMIT"); fi
 
-python -m m2agent.cli "${ARGS[@]}" | tee "${OUT%.jsonl}.summary.json"
-echo "meta written to $META"
+python -m m2agent.cli "${ARGS[@]}" | tee "$SUMMARY"
+echo "run dir: $RUN_DIR"

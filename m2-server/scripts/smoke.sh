@@ -3,10 +3,11 @@
 set -euo pipefail
 
 REPO_ROOT=${REPO_ROOT:-repos}
-OUT=${OUT:-traces_smoke.jsonl}
+OUT=${OUT:-../results/smoke/traces.jsonl}
 BACKEND=${BACKEND:-openai}
 BASE_URL=${BASE_URL:-http://localhost:8000/v1}
 MODEL=${MODEL:-Qwen/Qwen2.5-Coder-7B-Instruct}
+mkdir -p "$(dirname "$OUT")"
 
 if [ ! -d "$REPO_ROOT/seed_pyjwt" ]; then
   echo "seed_pyjwt not found under $REPO_ROOT; run: python scripts/fetch_repos.py --only seed_pyjwt" >&2

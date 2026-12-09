@@ -9,27 +9,28 @@
 ## 目录
 
 ```text
-m2-server/
-├── m2agent/
-│   ├── runner.py             # ticket → 模型 ↔ 工具 → JSON → Verifier → Trace
-│   ├── tools.py              # 5 个只读工具（窗口/检索/找定义/找调用/查配置）
-│   ├── evidence_verifier.py  # 确定性证据校验（路径/文件/行号/引文）
-│   ├── models.py             # OpenAI-compatible（vLLM）与 Ollama 适配器 + DummyModel
-│   ├── cli.py                # 批量入口
-│   └── schemas/              # Trace 契约 + 枚举（从主仓库拷贝）
-├── data/
-│   ├── repos.yaml            # 13 个 pinned 仓库（URL + commit）
-│   ├── tickets_sample.jsonl  # 6 条跨领域示例
-│   ├── tickets_dev.jsonl     # 138 条 dev 工单（5 个仓库）
-│   ├── tickets_test.jsonl    # 162 条 test 工单（8 个仓库）
-│   └── tickets_all.jsonl     # 300 条全部（带共识标注的 ticket_id）
-├── scripts/
-│   ├── fetch_repos.py        # 按 pin 克隆仓库
-│   └── smoke.sh              # 单条冒烟
-├── tests/                    # DummyModel 冒烟测试（无需 GPU）
-├── requirements.txt
-└── pyproject.toml
+deploy/                        # git 仓库根
+├── m2-server/                 # 代码（本地 / 服务器同一份，git 同步）
+│   ├── m2agent/
+│   │   ├── runner.py          # ticket → 模型 ↔ 工具 → JSON → Verifier → Trace
+│   │   ├── tools.py           # 5 个只读工具
+│   │   ├── evidence_verifier.py
+│   │   ├── models.py          # vLLM / Ollama 适配器 + DummyModel
+│   │   ├── cli.py
+│   │   └── schemas/
+│   ├── data/                  # 工单与仓库清单（代码的一部分）
+│   ├── scripts/
+│   ├── tests/
+│   ├── requirements.txt
+│   └── pyproject.toml
+└── results/                   # 实验结果（按 run 分目录，git 跟踪）
+    ├── smoke/{traces.jsonl}
+    ├── pilot/{traces.jsonl, summary.json, meta.txt}
+    └── dev/{traces.jsonl, summary.json, meta.txt}
 ```
+
+> 代码与结果分离：`m2-server/` 只放可执行代码与工单；所有运行产物写到 `../results/<RUN>/`。
+> `repos/`、`.venv/`、`__pycache__/` 不进入 git。
 
 ## 1. 环境
 
@@ -98,119 +99,59 @@ python scripts/fetch_repos.py                            # 全部 13 个（约 1
 ## 4. 冒烟（1 条）
 
 ```bash
-BASE_URL=http://localhost:8000/v1 MODEL=Qwen/Qwen2.5-Coder-7B-Instruct \
-  bash scripts/smoke.sh
+# 结果写到 ../results/smoke/
+RUN=smoke LIMIT=1 TICKETS=data/tickets_sample.jsonl MODEL=Qwen/Qwen2.5-Coder-7B-Instruct bash scripts/run_batch.sh
 ```
 
-或直接：
-
-```bash
-python -m m2agent.cli \
-  --tickets data/tickets_sample.jsonl \
-  --repo-root repos \
-  --out traces_smoke.jsonl \
-  --backend openai \
-  --base-url http://localhost:8000/v1 \
-  --model Qwen/Qwen2.5-Coder-7B-Instruct \
-  --limit 1
-```
-
-Ollama：
-
-```bash
-python -m m2agent.cli --tickets data/tickets_sample.jsonl --repo-root repos \
-  --out traces_ollama.jsonl --backend ollama --base-url http://localhost:11434 \
-  --model qwen2.5-coder:7b --limit 1
-```
+或 `BASE_URL=... MODEL=... bash scripts/smoke.sh`（默认输出 `../results/smoke/traces.jsonl`）。
 
 ## 5. 批量运行
 
-```bash
-python -m m2agent.cli \
-  --tickets data/tickets_sample.jsonl \
-  --repo-root repos \
-  --out traces.jsonl \
-  --backend openai \
-  --base-url http://localhost:8000/v1 \
-  --model Qwen/Qwen2.5-Coder-7B-Instruct \
-  --max-tool-steps 4 \
-  --verifier-retries 1 \
-  --json-mode schema
-```
-
-- 输出是 **append-only JSONL**，一条 Trace 一行；每次实验用新的 `--out`。
-- 仓库缺失的 ticket 会跳过并计入 summary；单条模型/网络错误不会中断整批。
-- summary 打印到 stdout（outcome 计数、verifier 计数、耗时、错误列表）。
-
-## 5.1 服务器上跑什么、得到什么、回传什么
-
-### 需要上传到服务器的
-
-- 本目录（`m2-server/`，不含仓库和模型）
-- 服务器上自行克隆的仓库（`python scripts/fetch_repos.py`）
-- 模型权重（vLLM/Ollama 从 HuggingFace/本地缓存加载；不通过本目录传）
-
-工单分三份，已按 M2 计划的仓库切分：
-
-| 文件 | 数量 | 仓库 | 用途 |
-|------|-----:|------|------|
-| `data/tickets_dev.jsonl` | 138 | 5 个 dev 仓库 | 调 prompt、pilot、dev 评测 |
-| `data/tickets_test.jsonl` | 162 | 8 个 test 仓库 | **只在 W4 跑一次** |
-| `data/tickets_all.jsonl` | 300 | 全部 | 全量重跑 |
-
-### 建议按顺序跑
-
-1. **Pilot（20 条 dev）**：确认模型能按协议调工具、JSON 合法、证据能通过。
-
-   ```bash
-   TICKETS=data/tickets_dev.jsonl OUT=traces_pilot.jsonl LIMIT=20    MODEL=Qwen/Qwen2.5-Coder-14B-Instruct-AWQ    bash scripts/run_batch.sh
-   ```
-
-2. **dev 全量（138 条）**：用于调 prompt 和基线对比。
-
-   ```bash
-   TICKETS=data/tickets_dev.jsonl OUT=traces_dev.jsonl    bash scripts/run_batch.sh
-   ```
-
-3. **test 全量（162 条）**：prompt 冻结后再跑，只跑一次。
-
-   ```bash
-   TICKETS=data/tickets_test.jsonl OUT=traces_test.jsonl    bash scripts/run_batch.sh
-   ```
-
-每次运行会得到三个文件：
-
-| 产物 | 内容 | 用途 |
-|------|------|------|
-| `traces_*.jsonl` | 每条 ticket 一条 Trace：工具步骤、模型结论、证据、Verifier 结果、outcome、耗时 | **核心数据**，回传后算指标 |
-| `traces_*.summary.json` | outcome/verifier 计数、错误列表、耗时 | 快速看这一轮是否跑通 |
-| `traces_*.meta.txt` | 日期、主机、GPU、模型/量化/后端、工单文件、limit | 复现与论文记录 |
-
-### 回传到工作区什么
-
-只需三类（加一个可选）：
+所有运行都通过 `scripts/run_batch.sh`，结果自动落到 `../results/<RUN>/`：
 
 ```bash
-# 在工作区根目录
-mkdir -p data-module/traces
-scp server:m2-server/traces_dev.jsonl   data-module/traces/
-scp server:m2-server/traces_dev.summary.json data-module/traces/
-scp server:m2-server/traces_dev.meta.txt     data-module/traces/
-# test 跑完后同样复制；pilot 可选
+RUN=dev_full TICKETS=data/tickets_dev.jsonl MODEL=Qwen/Qwen2.5-Coder-14B-Instruct-AWQ MAX_TOOL_STEPS=6 bash scripts/run_batch.sh
 ```
 
-- Trace 里已经包含 `model.hash/quant/backend`，但前提是运行时设置了 `MODEL_HASH` / `MODEL_QUANT`
-  环境变量（`run_batch.sh` 会读取并写入 meta；不设则是 `unknown`）。
-- 不需要回传仓库代码，也不需要回传模型。
+每次运行生成：
 
-### 回传后在工作区做什么
+| 文件 | 内容 |
+|------|------|
+| `traces.jsonl` | 每条 ticket 一条 Trace（工具步骤、结论、证据、Verifier、outcome） |
+| `summary.json` | outcome/verifier 计数、错误列表、耗时 |
+| `meta.txt` | 日期、主机、GPU、模型/量化/后端、工单文件、预算 |
 
-1. 用 `eval_agent.py`（下一步实现）读 `traces_*.jsonl` + `data-module/annotations/pilot/adjudicated_real_batch*.jsonl`，
-   算字段准确率、覆盖率、弃权精确率、L4 误报率、证据通过率；
-2. 按 `docs/plans/M2-plan.md` 的 dev/test 切分报告；
-3. 失败轨迹交给 M4 做经验卡蒸馏。
+可用环境变量：`TICKETS`、`RUN`、`RESULTS_DIR`、`OUT`、`MODEL`、`BASE_URL`、`BACKEND`、
+`MAX_TOOL_STEPS`、`JSON_MODE`、`MODEL_HASH`、`MODEL_QUANT`、`LIMIT`、`REPO_ROOT`。
 
-> 现在服务器只负责“跑出 Trace”；指标分析在主工作区做，标注文件不需要上传。
+## 5.1 代码与结果怎么同步（git，不用手工拷文件）
+
+本仓库（`deploy/`）用 git 在本地与服务器之间同步：
+
+```bash
+# 本地：改代码后
+git add -A && git commit -m "m2: ..." && git push
+
+# 服务器：拉代码 → 跑实验（结果写进 ../results/<RUN>/）
+git pull
+cd m2-server
+RUN=pilot2 LIMIT=20 MAX_TOOL_STEPS=6 TICKETS=data/tickets_dev.jsonl \
+MODEL=Qwen/Qwen2.5-Coder-7B-Instruct \
+bash scripts/run_batch.sh
+cd ..
+git add results/pilot2 && git commit -m "results: pilot2" && git push
+
+# 本地：拉结果 → 回主工作区（RSI 根目录）分析
+git pull
+cd /path/to/RSI
+python data-module/tools/eval_agent.py \
+  --traces deploy/results/pilot2/traces.jsonl \
+  --out data-module/eval/m2_pilot2_metrics.json \
+  --md data-module/eval/m2_pilot2_report.md
+```
+
+不要提交：`m2-server/repos/`、`.venv/`、`__pycache__/`（已在 `.gitignore`）。
+结果目录**要提交**，这样两边工作区靠 `git pull` 就能拿到同一份数据。
 
 ## 6. Trace 输出
 
@@ -269,13 +210,32 @@ scp server:m2-server/traces_dev.meta.txt     data-module/traces/
 | `skip ... missing` | 没克隆该仓库；`python scripts/fetch_repos.py --only <id>` |
 | 输出无 `passed` | 看 `verifier.checks` 里哪一项失败（路径/行号/引文） |
 
-## 10. 把结果带回主仓库
+## 10. 本地分析
+
+`results/` 里的 Trace 是分析输入；主工作区的评测脚本直接读它：
 
 ```bash
-# 在主仓库
-mkdir -p data-module/traces
-scp server:m2-server/traces.jsonl data-module/traces/<run_name>.jsonl
+python data-module/tools/eval_agent.py \
+  --traces deploy/results/dev/traces.jsonl \
+  --out data-module/eval/m2_dev_metrics.json \
+  --md data-module/eval/m2_dev_report.md
 ```
 
-主仓库的 `docs/plans/M2-plan.md` 里有评测协议（dev/test 切分、指标、基线）；
-后续的 `eval_agent.py` 会直接读这些 Trace。
+评测会输出：覆盖率、字段准确率（primitive/mode/key_size/usage）、元组全对率、
+弃权原因分布、生产/L4 分层、L4 误报率、分仓库统计。
+
+## 11. 下一步（按顺序）
+
+1. **同步本次修正**：`git pull` 拿到新的 `m2agent/runner.py`（ticket 带 difficulty/l4_subtype，
+   提示列出枚举与别名）和 `scripts/run_batch.sh`（支持 `MAX_TOOL_STEPS`）。
+2. **Pilot2（20 条 dev，6 步）**：
+   ```bash
+   RUN=pilot2 LIMIT=20 MAX_TOOL_STEPS=6 TICKETS=data/tickets_dev.jsonl \
+   MODEL_HASH=<ollama-digest> MODEL_QUANT=gguf-q4_k_m \
+   bash scripts/run_batch.sh
+   ```
+   看三件事：L4 误报是否从 56.6% 降到 <20%；schema error 是否从 21 降到个位数；
+   生产覆盖是否从 49% 上升。结果 commit + push。
+3. **dev 全量**：pilot2 达标后跑 138 条，`RUN=dev_v2`。
+4. **模型决策**：若 usage 准确率仍 <0.5，换 14B AWQ（只改 `MODEL`/`BASE_URL`）。
+5. **test 集**：prompt 冻结前不跑。
