@@ -43,11 +43,12 @@ from .schemas import (
 from .schemas.enums import Primitive, UsageContext
 from .evidence_verifier import VERIFIER_VERSION, verify_trace_output
 from .tools import BudgetExceeded, ToolError, Toolbox
+from .cards import is_l4, render_cards, render_playbook, select_cards, select_playbook
 
 MAX_TURNS = 12
 
 # Bump whenever SYSTEM_PROMPT changes; traces record this value.
-PROMPT_VERSION = "m2.v4"
+PROMPT_VERSION = "m2.v5"
 
 SYSTEM_PROMPT = """You are a cryptography-migration auditor. You inspect a pinned repository and
 decide, for ONE candidate call site, what cryptographic primitive is used, with which mode/curve
@@ -58,6 +59,8 @@ Rules:
 - Never guess from names, file paths, or repository reputation. If you cannot see it, abstain.
 - A Resolved answer MUST include `evidence_file_line` ("path:line") and `evidence_quote`
   copied verbatim from that line. A deterministic verifier will check it.
+- Experience cards / playbooks, when present, are prior warnings from past audits. They
+  are NOT source evidence: cite only code/config lines. They never override the L4 rule.
 - Reply with a single JSON object and nothing else. No markdown fences.
 
 Tool call format:
@@ -201,7 +204,13 @@ def _extract_json(text: str) -> Optional[dict]:
     return None
 
 
-def build_messages(ticket: Any, preview: str) -> list[dict[str, str]]:
+def build_messages(
+    ticket: Any,
+    preview: str,
+    *,
+    cards: Optional[list[dict[str, Any]]] = None,
+    playbooks: Optional[list[dict[str, Any]]] = None,
+) -> list[dict[str, str]]:
     candidate = _get(ticket, "candidate", {}) or {}
     if not isinstance(candidate, dict):
         candidate = candidate.model_dump()
@@ -216,11 +225,30 @@ def build_messages(ticket: Any, preview: str) -> list[dict[str, str]]:
         "notes": _get(ticket, "notes"),
         "candidate": candidate,
     }
+
+    experience = ""
+    if not is_l4(ticket):
+        context = "\n".join(str(x) for x in (
+            _get(ticket, "file"), _get(ticket, "notes"),
+            candidate.get("call") if isinstance(candidate, dict) else "", preview,
+        ) if x).lower()
+        hint = str(candidate.get("primitive") or "UNKNOWN") if isinstance(candidate, dict) else "UNKNOWN"
+        chosen_cards = select_cards(cards or [], hint, context, top_k=3)
+        chosen_playbook = select_playbook(playbooks or [], hint, context)
+        if chosen_cards:
+            experience += (
+                "\n\nExperience cards (prior warnings, NOT evidence; they never override "
+                "the L4 rule):\n" + render_cards(chosen_cards)
+            )
+        if chosen_playbook:
+            experience += "\n\n" + render_playbook(chosen_playbook)
+
     user = (
         "Ticket:\n"
         + json.dumps(ticket_view, ensure_ascii=False, indent=2)
         + "\n\nInitial window:\n"
         + preview
+        + experience
         + "\n\n"
         + TOOL_DOCS
         + "\nDecide whether the candidate's primitive/mode/key size/usage can be determined. "
@@ -314,6 +342,8 @@ def run_ticket(
     verifier_retries: int = 1,
     l4_retries: int = 1,
     now: Optional[datetime] = None,
+    cards: Optional[list[dict[str, Any]]] = None,
+    playbooks: Optional[list[dict[str, Any]]] = None,
 ) -> Trace:
     started_at = now or datetime.now(timezone.utc)
     wall_start = time.monotonic()
@@ -323,7 +353,7 @@ def run_ticket(
     file_rel = _get(ticket, "file")
     line = int(_get(ticket, "line"))
     preview = box.preview(file_rel, line, radius=25)
-    messages = build_messages(ticket, preview)
+    messages = build_messages(ticket, preview, cards=cards, playbooks=playbooks)
     steps: list[TraceStep] = []
     turns = 0
 

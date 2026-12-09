@@ -17,6 +17,9 @@ BASE_URL=${BASE_URL:-http://localhost:8000/v1}
 MODEL=${MODEL:-Qwen/Qwen2.5-Coder-14B-Instruct-AWQ}
 JSON_MODE=${JSON_MODE:-schema}
 MAX_TOOL_STEPS=${MAX_TOOL_STEPS:-4}
+CARDS=${CARDS:-data/experience_cards.jsonl}
+PLAYBOOKS=${PLAYBOOKS:-data/playbooks.jsonl}
+NO_CARDS=${NO_CARDS:-0}
 
 mkdir -p "$RUN_DIR"
 META="$RUN_DIR/meta.txt"
@@ -35,6 +38,9 @@ SUMMARY="$RUN_DIR/summary.json"
   echo "limit: $LIMIT"
   echo "json_mode: $JSON_MODE"
   echo "max_tool_steps: $MAX_TOOL_STEPS"
+  echo "prompt_version: ${PROMPT_VERSION:-m2.v5}"
+  echo "cards: $CARDS (no_cards=$NO_CARDS)"
+  echo "playbooks: $PLAYBOOKS"
   echo "git_commit: $(git -C .. rev-parse HEAD 2>/dev/null || echo unknown)"
   echo "git_dirty_files: $(git -C .. status --porcelain 2>/dev/null | wc -l)"
 } > "$META"
@@ -42,9 +48,11 @@ SUMMARY="$RUN_DIR/summary.json"
 ARGS=(--tickets "$TICKETS" --repo-root "$REPO_ROOT" --out "$OUT"
       --backend "$BACKEND" --base-url "$BASE_URL" --model "$MODEL"
       --json-mode "$JSON_MODE" --max-tool-steps "$MAX_TOOL_STEPS"
-      --prompt-version "${PROMPT_VERSION:-m2.v4}")
+      --prompt-version "${PROMPT_VERSION:-m2.v5}"
+      --cards "$CARDS" --playbooks "$PLAYBOOKS")
 if [ -n "${MODEL_HASH:-}" ]; then ARGS+=(--model-hash "$MODEL_HASH"); fi
 if [ -n "${MODEL_QUANT:-}" ]; then ARGS+=(--model-quant "$MODEL_QUANT"); fi
+if [ "$NO_CARDS" = "1" ]; then ARGS+=(--no-cards); fi
 if [ "$LIMIT" != "0" ]; then ARGS+=(--limit "$LIMIT"); fi
 
 python -m m2agent.cli "${ARGS[@]}" | tee "$SUMMARY"

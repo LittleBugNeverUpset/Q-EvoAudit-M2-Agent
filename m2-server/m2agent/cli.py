@@ -24,6 +24,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
+from .cards import load_library
 from .models import ModelError, OllamaModel, OpenAICompatModel
 from .runner import PROMPT_VERSION, run_ticket, save_trace
 
@@ -78,6 +79,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--prompt-version", default=PROMPT_VERSION)
     ap.add_argument("--model-hash", default=None)
     ap.add_argument("--model-quant", default=None)
+    ap.add_argument("--cards", default="data/experience_cards.jsonl",
+                    help="experience-card Artifact JSONL (default: data/experience_cards.jsonl)")
+    ap.add_argument("--playbooks", default="data/playbooks.jsonl",
+                    help="playbook Artifact JSONL (default: data/playbooks.jsonl)")
+    ap.add_argument("--no-cards", action="store_true", help="disable cards/playbooks (R0 behavior)")
     ap.add_argument("--limit", type=int, default=0, help="run only the first N tickets")
     args = ap.parse_args(argv)
 
@@ -87,6 +93,8 @@ def main(argv: list[str] | None = None) -> int:
 
     model = build_model(args)
     repo_root = Path(args.repo_root)
+    cards = [] if args.no_cards else load_library(args.cards)
+    playbooks = [] if args.no_cards else load_library(args.playbooks)
     counts: Counter = Counter()
     errors: list[dict] = []
     started = time.monotonic()
@@ -105,6 +113,8 @@ def main(argv: list[str] | None = None) -> int:
                 max_tool_steps=args.max_tool_steps,
                 verifier_retries=args.verifier_retries,
                 prompt_version=args.prompt_version,
+                cards=cards,
+                playbooks=playbooks,
             )
         except (ModelError, RuntimeError, OSError) as exc:
             counts["error"] += 1
@@ -126,6 +136,9 @@ def main(argv: list[str] | None = None) -> int:
         "errors": errors,
         "elapsed_s": round(time.monotonic() - started, 2),
         "out": args.out,
+        "prompt_version": args.prompt_version,
+        "cards_loaded": len([c for c in cards if c.get("status") == "passed"]),
+        "playbooks_loaded": len([p for p in playbooks if p.get("status") == "passed"]),
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0 if not errors else 1

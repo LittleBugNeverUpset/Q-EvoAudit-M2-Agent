@@ -6,10 +6,13 @@
 > 来源：从主仓库 `system-module/agent/` 与 `data-module/schemas/` 打包（2026-12-09，freeze v2.1）。
 > 与主仓库的差异：去掉了 monorepo 的相对路径，新增 vLLM/Ollama 适配器与批量 CLI。
 
-> **当前配置（已冻结）**：14B（qwen2.5-coder:14b，q4_K_M），m2.v4；
-> dev 生产 usage 0.731、元组 0.615、L4 误报 0。
-> **M2 已冻结**：test_v1 留出结果 usage 0.524、primitive 0.857、mode 0.929、L4 0。
-> **下一步 E15** 为 M3 引擎（工程侧），服务器暂不需要再跑。
+> **当前配置**：14B（qwen2.5-coder:14b，q4_K_M）。
+> * **R0 基线（m2.v4）**：dev 生产 usage 0.731、元组 0.615、L4 误报 0；
+>   test_v1 留出 usage 0.524、primitive 0.857、mode 0.929、L4 0。
+> * **R1（m2.v5 + 经验卡/Playbook）**：`data/experience_cards.jsonl` 与
+>   `data/playbooks.jsonl` 已加入（Gate v2 通过），在 **RSI-heldout**
+>   （python-jose、jjwt）上跑 `scripts/run_rsi_r1.sh`。
+>   M2 的 R0 基线保持不变；R1 只用于 M4 W2 对比。
 
 ## 目录
 
@@ -19,6 +22,7 @@ deploy/                        # git 仓库根
 │   ├── m2agent/
 │   │   ├── runner.py          # ticket → 模型 ↔ 工具 → JSON → Verifier → Trace
 │   │   ├── tools.py           # 5 个只读工具
+│   │   ├── cards.py           # m2.v5 经验卡/Playbook 检索与注入
 │   │   ├── evidence_verifier.py
 │   │   ├── models.py          # vLLM / Ollama 适配器 + DummyModel
 │   │   ├── cli.py
@@ -149,6 +153,43 @@ python data-module/tools/eval_agent.py \
 
 不要提交：`m2-server/repos/`、`.venv/`、`__pycache__/`（已在 `.gitignore`）。
 结果目录**要提交**，这样两边工作区靠 `git pull` 就能拿到同一份数据。
+
+## 5.2 M4 W2：RSI-heldout 上的 R0 / R1
+
+**R0 不需要再跑**：`results/dev_v4_14b/` 已经包含 RSI-heldout 的 66 条
+（python-jose 25 + jjwt 41）；主工作区已筛成 `results/m4_r0_heldout/traces.jsonl`。
+
+R1 在服务器上跑（结果自动写 `../results/m4_r1_all/`）：
+
+```bash
+cd m2-server
+VARIANT=r1_all MODEL=qwen2.5-coder:14b BACKEND=ollama \
+BASE_URL=http://localhost:11434 bash scripts/run_rsi_r1.sh
+```
+
+消融：
+
+```bash
+VARIANT=r1_card  ... bash scripts/run_rsi_r1.sh   # 只加卡
+VARIANT=r0_v5    ... bash scripts/run_rsi_r1.sh   # m2.v5 prompt，无资产
+```
+
+`run_rsi_r1.sh` 固定 `TICKETS=data/tickets_rsi_heldout.jsonl`、`MAX_TOOL_STEPS=6`，
+并把 `prompt_version=m2.v5` 写进 trace。提交结果后，在主工作区跑：
+
+```bash
+python data-module/tools/m4_round_compare.py \
+  --r0 deploy/results/m4_r0_heldout/traces.jsonl \
+  --r1 deploy/results/m4_r1_all/traces.jsonl \
+  --labels "data-module/annotations/pilot/adjudicated_real_batch*.jsonl" \
+  --tickets deploy/m2-server/data/tickets_rsi_heldout.jsonl \
+  --repos unseen_python_jose,unseen_jjwt \
+  --out data-module/eval/m4_round1_heldout.json \
+  --md data-module/eval/m4_round1_heldout.md
+```
+
+经验卡/Playbook 资产由主工作区生成并 Gate v2 通过后复制到 `data/`；
+只使用 `status="passed"` 的资产。`--no-cards` 可关闭注入（R0 prompt 行为）。
 
 ## 6. Trace 输出
 
