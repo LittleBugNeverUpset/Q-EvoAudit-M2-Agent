@@ -28,6 +28,7 @@ python data-module/tools/eval_agent.py \
 | `dev/` | 138 条 dev | 同上 | 首轮全量（旧 prompt） |
 | `pilot3/` | 20 条 dev | 同上 | 当前代码：usage 0.80、L4 0、mode 0.20 |
 | `dev_v2/` | 138 条 dev | 同上 | 中间版本：usage 0.489、L4 0；含旧 mode 输出，非最终 |
+| `pilot4/` | 20 条 dev | 同上 | m2.v3：usage 0.90、L4 0；mode 守卫后 1.00 |
 | `test_premature/` | 162 条 test | 同上 | **提前跑的测试集，已污染**，仅作诊断，不作留出集 |
 
 > 实验步骤与决策记录见 [../EXPERIMENTS.md](../EXPERIMENTS.md)。

@@ -6,8 +6,8 @@
 > 来源：从主仓库 `system-module/agent/` 与 `data-module/schemas/` 打包（2026-12-09，freeze v2.1）。
 > 与主仓库的差异：去掉了 monorepo 的相对路径，新增 vLLM/Ollama 适配器与批量 CLI。
 
-> **当前实验**：E05 pilot3 已完成（覆盖 95%、usage 0.80、L4=0、mode 0.20）；
-> **下一步 E08 Pilot4**（m2.v3，20 条 dev）。完整进度与每步报告见
+> **当前实验**：E08 pilot4 已完成（覆盖 95%、usage 0.90、L4=0；mode 守卫后 1.00）；
+> **下一步 E09 dev_v3**（138 条 dev）。完整进度与每步报告见
 > [../EXPERIMENTS.md](../EXPERIMENTS.md)。
 
 ## 目录
@@ -280,30 +280,32 @@ export MODEL_QUANT=gguf-q4_k_m
 |------|-----:|-----------:|--------:|------|
 | pilot3（20） | 95% | **0.80** | 0 | L4 硬约束与归一化生效 |
 | dev_v2（138） | 89% | 0.489 | 0 | 中间版本，含旧 mode 输出 |
+| pilot4（20） | 95% | **0.90** | 0 | mode 原始 0.20，HMAC 证据守卫后 1.00 |
 | test_premature（162） | 86% | 0.451 | 5/52 | **提前跑，已污染**，仅诊断 |
 
-**pilot3 的 usage 已达标，但 mode 只有 0.20**：模型把 `digestmod=hash_func` 的 HMAC 过度填成
-`HMAC-SHA256`，而标注是 `null`。m2.v3 已改为“仅在可见时填”，下一步用 Pilot4 验证。
+**pilot4 的 usage 与 L4 已达标**；mode 原始输出仍是 0.20（`hmac.new(..., hash_func)` 被填成
+`HMAC-SHA256`）。已加确定性守卫：引用行不含 sha/HS token 时把 `HMAC-<HASH>` 存为 `null`；
+用 pilot4 原始输出重算为 **10/10**。
 
-### 11.4 Step 2：E08 Pilot4（20 条 dev，6 步，m2.v3）
+### 11.4 Step 2：E09 dev_v3（138 条 dev，6 步，m2.v3 + HMAC 守卫）
 
 
 ```bash
 cd m2-server
-RUN=pilot4 LIMIT=20 MAX_TOOL_STEPS=6 TICKETS=data/tickets_dev.jsonl \
+RUN=dev_v3 MAX_TOOL_STEPS=6 TICKETS=data/tickets_dev.jsonl \
 MODEL=qwen2.5-coder:7b BACKEND=ollama BASE_URL=http://localhost:11434 \
 MODEL_HASH=$MODEL_HASH MODEL_QUANT=$MODEL_QUANT \
 bash scripts/run_batch.sh
 ```
 
-产物在 `../results/pilot4/`：`traces.jsonl`、`summary.json`、`meta.txt`。
+产物在 `../results/dev_v3/`：`traces.jsonl`、`summary.json`、`meta.txt`。
 
 ### 11.5 Step 3：回传结果
 
 ```bash
 cd ..          # deploy/
-git add results/pilot4
-git commit -m "results: pilot4 (7B, m2.v3 mode visibility)"
+git add results/dev_v3
+git commit -m "results: dev_v3 (7B, m2.v3 + HMAC evidence guard)"
 git push
 ```
 
@@ -311,55 +313,45 @@ git push
 
 ```bash
 python data-module/tools/eval_agent.py \
-  --traces deploy/results/pilot4/traces.jsonl \
-  --out data-module/eval/m2_pilot4_metrics.json \
-  --md data-module/eval/m2_pilot4_report.md
+  --traces deploy/results/dev_v3/traces.jsonl \
+  --out data-module/eval/m2_dev_v3_metrics.json \
+  --md data-module/eval/m2_dev_v3_report.md
 ```
 
 ### 11.6 Step 4：按阈值决策
 
 | 指标 | 通过线 | 说明 |
 |------|-------:|------|
-| L4 误报 | **0**（或全部弃权） | 硬约束应保证 |
-| schema error | 0 | 约束解码 |
+| L4 误报 | **0** | 硬约束应保证 |
 | 生产 usage | ≥ 0.50 | 核心指标 |
-| 生产 mode | ≥ 0.80 | 归一化后应明显上升 |
-| 覆盖 | ≥ 0.75 | 若 <0.5 说明过度弃权 |
+| 生产 mode | ≥ 0.80 | HMAC 守卫应保证 |
+| 覆盖 | ≥ 0.80 | 138 条整体 |
+| 前 20 条 mode | 10/10 | 验证守卫复现 |
 
-**通过** → 跑 dev 全量（同一模型）：
-
-```bash
-RUN=dev_v2 TICKETS=data/tickets_dev.jsonl MAX_TOOL_STEPS=6 \
-MODEL=qwen2.5-coder:7b BACKEND=ollama BASE_URL=http://localhost:11434 \
-MODEL_HASH=$MODEL_HASH MODEL_QUANT=$MODEL_QUANT \
-bash scripts/run_batch.sh
-```
-
-**usage < 0.5** → 换 14B AWQ，先跑同一批 20 条：
+**通过** → 进入 M2→M3 接口与错误分析；不通过 → 14B：
 
 ```bash
-# 另开一个终端启动 vLLM（4090 24G，4-bit）
+# 另开终端启动 vLLM（4090 24G，4-bit）
 vllm serve Qwen/Qwen2.5-Coder-14B-Instruct-AWQ \
   --port 8000 --max-model-len 8192 \
   --gpu-memory-utilization 0.90 --quantization awq \
   --guided-decoding-backend outlines
 
-# 跑 pilot3_14b
-RUN=pilot3_14b LIMIT=20 MAX_TOOL_STEPS=6 TICKETS=data/tickets_dev.jsonl \
+# 同一批 138 条
+RUN=dev_v3_14b TICKETS=data/tickets_dev.jsonl MAX_TOOL_STEPS=6 \
 MODEL=Qwen/Qwen2.5-Coder-14B-Instruct-AWQ BACKEND=openai \
-BASE_URL=http://localhost:8000/v1 \
-MODEL_HASH=<vllm-model-sha> MODEL_QUANT=awq-int4 \
+BASE_URL=http://localhost:8000/v1 MODEL_QUANT=awq-int4 \
 bash scripts/run_batch.sh
 ```
 
-14B 也 <0.5 → **停下来**：说明瓶颈在任务定义（usage 需要调用方/业务上下文），
-不是模型规模；不要继续烧 test 集。
+14B 仍不达标 → **停下来**：瓶颈在任务定义（usage 需要调用方/业务上下文），不是模型规模；
+不要再烧 test 集。
 
 ### 11.7 不要做
 
 - 不要跑 `tickets_test.jsonl`：`test_premature` 已提前跑过、已污染，不能再当留出集；
   等 prompt 冻结后只能用全新命名（如 `test_v1`）跑一次，并在论文中说明。
-- 不要跳过 pilot 直接跑 dev。
+- 不要跳过 pilot 验证直接跑 test；dev 已由 E08 的 pilot 结论放行。
 - 不要提交 `repos/`、模型权重、`.venv/`。
 - 不要修改 `results/` 里的历史目录；每次实验用新的 `RUN`。
 
@@ -368,7 +360,8 @@ bash scripts/run_batch.sh
 | 实验 | RUN |
 |------|-----|
 | 7B pilot | `pilot4` |
+| 7B dev 全量 | `dev_v3` |
 | 14B pilot | `pilot3_14b` |
-| 7B dev 全量 | `dev_v2` |
+
 | 14B dev 全量 | `dev_v2_14b` |
 | test（最后） | `test_v1` |

@@ -230,8 +230,13 @@ def build_messages(ticket: Any, preview: str) -> list[dict[str, str]]:
     ]
 
 
-def _clean_mode(value):
-    """Normalise model output for mode/curve: no literal "Unknown", no code expressions."""
+def _clean_mode(value, quote=None):
+    """Normalise mode/curve: no "Unknown", no code expressions, no unevidenced HMAC hash.
+
+    The annotation guide only allows `HMAC-<HASH>` when the hash is visible. If the
+    model cites a line such as `hmac.new(key, msg, self.hash_alg)` and claims
+    HMAC-SHA256, the evidence does not support the hash -> null.
+    """
     if value is None:
         return None
     if not isinstance(value, str):
@@ -241,6 +246,12 @@ def _clean_mode(value):
         return None
     if any(ch in text for ch in "()."):
         return None
+    if text.lower().startswith("hmac-") and quote is not None:
+        evidence = (quote or "").lower()
+        tokens = ("sha1", "sha224", "sha256", "sha384", "sha512", "sha3", "md5",
+                  "hs256", "hs384", "hs512", "hmacsha")
+        if not any(tok in evidence for tok in tokens):
+            return None
     return text
 
 def _verifier_result(result) -> VerifierResult:
@@ -421,7 +432,7 @@ def run_ticket(
             try:
                 output = TraceOutput(
                     primitive=payload.get("primitive"),
-                    mode=_clean_mode(payload.get("mode")),
+                    mode=_clean_mode(payload.get("mode"), payload.get("evidence_quote")),
                     curve=_clean_mode(payload.get("curve")),
                     key_size=payload.get("key_size"),
                     usage=payload.get("usage"),
