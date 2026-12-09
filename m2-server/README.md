@@ -63,6 +63,25 @@ ollama pull qwen2.5-coder:7b
 > 约束解码：vLLM 较新版本支持 `response_format=json_schema`；若服务返回 400，
 > 客户端会自动降级为 `json_object` 再重试一次。也可用 `--json-mode object|none` 手动指定。
 
+### 单卡 4090 24G 跑 14B
+
+14B 的 fp16 权重约 28GB，24G 放不下；用 **4-bit AWQ/GPTQ** 权重即可：
+
+```bash
+vllm serve Qwen/Qwen2.5-Coder-14B-Instruct-AWQ   --port 8000 --max-model-len 8192   --gpu-memory-utilization 0.90 --quantization awq   --guided-decoding-backend outlines
+```
+
+显存估算（14B）：
+
+| 精度 | 权重 | 8k 上下文 KV + 激活 | 结论 |
+|------|-----:|--------------------:|------|
+| fp16 | ~28 GB | — | 放不下 |
+| 8-bit | ~14 GB | ~3–5 GB | 8k 可跑，16k 偏紧 |
+| 4-bit（AWQ/GPTQ） | ~8.5 GB | ~3–5 GB | 8k/16k 都宽裕 |
+
+本任务的 prompt 很短（系统提示 + 工单 + 窗口 ≈ 1.5–2k tokens，工具观察再加几百），
+**8k 上下文足够**，不需要 32k。批量 300 条在 4090 上大约 1–3 小时（取决于输出长度）。
+
 ## 3. 准备仓库（按 pin 克隆）
 
 ```bash
