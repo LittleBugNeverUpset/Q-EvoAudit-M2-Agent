@@ -25,7 +25,7 @@ from collections import Counter
 from pathlib import Path
 
 from .models import ModelError, OllamaModel, OpenAICompatModel
-from .runner import run_ticket, save_trace
+from .runner import PROMPT_VERSION, run_ticket, save_trace
 
 
 def build_model(args):
@@ -75,6 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json-mode", choices=["schema", "object", "none"], default="schema")
     ap.add_argument("--max-tool-steps", type=int, default=4)
     ap.add_argument("--verifier-retries", type=int, default=1)
+    ap.add_argument("--prompt-version", default=PROMPT_VERSION)
     ap.add_argument("--model-hash", default=None)
     ap.add_argument("--model-quant", default=None)
     ap.add_argument("--limit", type=int, default=0, help="run only the first N tickets")
@@ -103,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
                 model,
                 max_tool_steps=args.max_tool_steps,
                 verifier_retries=args.verifier_retries,
+                prompt_version=args.prompt_version,
             )
         except (ModelError, RuntimeError, OSError) as exc:
             counts["error"] += 1

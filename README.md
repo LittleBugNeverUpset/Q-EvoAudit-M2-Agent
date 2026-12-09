@@ -69,8 +69,8 @@ python data-module/tools/eval_agent.py \
 ## 下一步（完整 runbook 见 m2-server/README.md §11）
 
 1. **同步代码**：本地 `git add -A && commit && push`；服务器 `git pull`，`pytest tests` 应 5 passed。
-2. **Pilot3**：20 条 dev、6 步，结果进 `results/pilot3/`。判据：L4 误报 0、schema error 0、
-   生产 usage ≥0.50、生产 mode ≥0.80、覆盖 ≥0.75。
-3. **通过** → `RUN=dev_v2` 跑 138 条；**usage 不达标** → 14B AWQ 先跑 20 条（`RUN=pilot3_14b`）。
-4. **test 集**（162 条）在 prompt 冻结前不跑。
+2. **Pilot4**（m2.v3，修正 mode 过度推断）：20 条 dev、6 步，结果进 `results/pilot4/`。
+   判据：L4 误报 0、生产 usage ≥0.50、生产 mode ≥0.80、覆盖 ≥0.75。
+3. **通过** → `RUN=dev_v3` 跑 138 条；**usage 不达标** → 14B AWQ 先跑 20 条（`RUN=pilot4_14b`）。
+4. **test 集**：`test_premature` 已污染，不能当留出集；prompt 冻结后另起 `test_v1` 跑一次。
 5. 每次实验：服务器 commit `results/<RUN>/` → push；本地 pull 后跑 `eval_agent.py`。

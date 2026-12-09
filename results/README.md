@@ -23,7 +23,12 @@ python data-module/tools/eval_agent.py \
 | 目录 | 内容 | 模型 | 说明 |
 |------|------|------|------|
 | `smoke/` | 1 条 | qwen2.5-coder:7b | 链路冒烟 |
-| `pilot/` | 20 条 dev | 同上 | 首轮 pilot |
+| `pilot/` | 20 条 dev | 同上 | 首轮 pilot（旧 prompt） |
+| `pilot2/` | 20 条 dev | 同上 | prompt v2；L4 误报 50% |
 | `dev/` | 138 条 dev | 同上 | 首轮全量（旧 prompt） |
+| `pilot3/` | 20 条 dev | 同上 | 当前代码：usage 0.80、L4 0、mode 0.20 |
+| `dev_v2/` | 138 条 dev | 同上 | 中间版本：usage 0.489、L4 0；含旧 mode 输出，非最终 |
+| `test_premature/` | 162 条 test | 同上 | **提前跑的测试集，已污染**，仅作诊断，不作留出集 |
 
 > 结果命名不要覆盖：新实验用新的 `RUN`，保留历史便于对比。
+> `meta.txt` 从 m2.v3 起记录 `git_commit` / `git_dirty_files`，用于定位运行时代码版本。

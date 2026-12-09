@@ -35,11 +35,13 @@ SUMMARY="$RUN_DIR/summary.json"
   echo "limit: $LIMIT"
   echo "json_mode: $JSON_MODE"
   echo "max_tool_steps: $MAX_TOOL_STEPS"
+  echo "git_commit: $(git -C .. rev-parse HEAD 2>/dev/null || echo unknown)"
+  echo "git_dirty_files: $(git -C .. status --porcelain 2>/dev/null | wc -l)"
 } > "$META"
 
 ARGS=(--tickets "$TICKETS" --repo-root "$REPO_ROOT" --out "$OUT"
       --backend "$BACKEND" --base-url "$BASE_URL" --model "$MODEL"
-      --json-mode "$JSON_MODE" --max-tool-steps "$MAX_TOOL_STEPS"
+      --json-mode "$JSON_MODE" --max-tool-steps "$MAX_TOOL_STEPS" --prompt-version "${PROMPT_VERSION:-m2.v3}"
       --model-hash "${MODEL_HASH:-unknown}" --model-quant "${MODEL_QUANT:-unknown}")
 if [ "$LIMIT" != "0" ]; then ARGS+=(--limit "$LIMIT"); fi
 

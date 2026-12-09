@@ -46,6 +46,9 @@ from .tools import BudgetExceeded, ToolError, Toolbox
 
 MAX_TURNS = 12
 
+# Bump whenever SYSTEM_PROMPT changes; traces record this value.
+PROMPT_VERSION = "m2.v3"
+
 SYSTEM_PROMPT = """You are a cryptography-migration auditor. You inspect a pinned repository and
 decide, for ONE candidate call site, what cryptographic primitive is used, with which mode/curve
 and key size, and for what purpose. You must ground every conclusion in source evidence.
@@ -86,7 +89,11 @@ Ticket fields `difficulty` and `l4_subtype` are part of the evidence:
 - `notes` may contain the locator's path classification; it is a hint, not proof.
 
 Mode/curve conventions (follow the annotation guide):
-- HMAC: `mode` = "HMAC-<HASH>" (e.g. HMAC-SHA256); infer the hash from digestmod/algorithm.
+- HMAC: `mode` = "HMAC-<HASH>" (e.g. HMAC-SHA256) ONLY when the hash is visible as a literal,
+  constant, or a documented default you can cite. If digestmod/hash is a parameter or variable
+  (e.g. `hmac.new(key, msg, hash_func)`), use JSON null. Do not infer a hash from a function name.
+- Do not over-specify: if padding/curve/mode comes from a parameter or variable with no visible
+  value, use null. Only fill values you can point to in the code.
 - If mode/curve is not visible, use JSON null (never the string "Unknown"); never copy a code
   expression (e.g. `self.curve`) into `mode`/`curve`.
 - AES: `mode` = GCM / CBC / CTR / ...; `key_size` in bits when visible.
@@ -289,7 +296,7 @@ def run_ticket(
     *,
     toolbox: Optional[Toolbox] = None,
     max_tool_steps: int = 4,
-    prompt_version: str = "m2.v0",
+    prompt_version: str = PROMPT_VERSION,
     run_id: Optional[str] = None,
     verifier_retries: int = 1,
     l4_retries: int = 1,

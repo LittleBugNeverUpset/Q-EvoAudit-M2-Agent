@@ -270,24 +270,36 @@ export MODEL_HASH=sha256:dae161e27b0e90dd1856c8bb3209201fd6736d8eb66298e75ed8757
 export MODEL_QUANT=gguf-q4_k_m
 ```
 
-### 11.4 Step 2：Pilot3（20 条 dev，6 步）
+### 11.3.1 当前结果（截至 pilot3）
+
+| 运行 | 覆盖 | 生产 usage | L4 误报 | 说明 |
+|------|-----:|-----------:|--------:|------|
+| pilot3（20） | 95% | **0.80** | 0 | L4 硬约束与归一化生效 |
+| dev_v2（138） | 89% | 0.489 | 0 | 中间版本，含旧 mode 输出 |
+| test_premature（162） | 86% | 0.451 | 5/52 | **提前跑，已污染**，仅诊断 |
+
+**pilot3 的 usage 已达标，但 mode 只有 0.20**：模型把 `digestmod=hash_func` 的 HMAC 过度填成
+`HMAC-SHA256`，而标注是 `null`。m2.v3 已改为“仅在可见时填”，下一步用 Pilot4 验证。
+
+### 11.4 Step 2：Pilot4（20 条 dev，6 步，m2.v3）
+
 
 ```bash
 cd m2-server
-RUN=pilot3 LIMIT=20 MAX_TOOL_STEPS=6 TICKETS=data/tickets_dev.jsonl \
+RUN=pilot4 LIMIT=20 MAX_TOOL_STEPS=6 TICKETS=data/tickets_dev.jsonl \
 MODEL=qwen2.5-coder:7b BACKEND=ollama BASE_URL=http://localhost:11434 \
 MODEL_HASH=$MODEL_HASH MODEL_QUANT=$MODEL_QUANT \
 bash scripts/run_batch.sh
 ```
 
-产物在 `../results/pilot3/`：`traces.jsonl`、`summary.json`、`meta.txt`。
+产物在 `../results/pilot4/`：`traces.jsonl`、`summary.json`、`meta.txt`。
 
 ### 11.5 Step 3：回传结果
 
 ```bash
 cd ..          # deploy/
-git add results/pilot3
-git commit -m "results: pilot3 (7B, L4 hard rule + normalisation)"
+git add results/pilot4
+git commit -m "results: pilot4 (7B, m2.v3 mode visibility)"
 git push
 ```
 
@@ -295,9 +307,9 @@ git push
 
 ```bash
 python data-module/tools/eval_agent.py \
-  --traces deploy/results/pilot3/traces.jsonl \
-  --out data-module/eval/m2_pilot3_metrics.json \
-  --md data-module/eval/m2_pilot3_report.md
+  --traces deploy/results/pilot4/traces.jsonl \
+  --out data-module/eval/m2_pilot4_metrics.json \
+  --md data-module/eval/m2_pilot4_report.md
 ```
 
 ### 11.6 Step 4：按阈值决策
@@ -341,7 +353,8 @@ bash scripts/run_batch.sh
 
 ### 11.7 不要做
 
-- 不要跑 `tickets_test.jsonl`（162 条）：prompt 冻结前只跑一次。
+- 不要跑 `tickets_test.jsonl`：`test_premature` 已提前跑过、已污染，不能再当留出集；
+  等 prompt 冻结后只能用全新命名（如 `test_v1`）跑一次，并在论文中说明。
 - 不要跳过 pilot 直接跑 dev。
 - 不要提交 `repos/`、模型权重、`.venv/`。
 - 不要修改 `results/` 里的历史目录；每次实验用新的 `RUN`。
@@ -350,7 +363,7 @@ bash scripts/run_batch.sh
 
 | 实验 | RUN |
 |------|-----|
-| 7B pilot | `pilot3` |
+| 7B pilot | `pilot4` |
 | 14B pilot | `pilot3_14b` |
 | 7B dev 全量 | `dev_v2` |
 | 14B dev 全量 | `dev_v2_14b` |
