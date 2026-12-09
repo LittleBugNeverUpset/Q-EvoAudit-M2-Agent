@@ -5,6 +5,16 @@ git 树里，让本地与服务器通过 `git pull/push` 同步，不再手工�
 
 主研究工作区（数据、标注、论文材料）不在这里；本仓库是 `deploy/m2-server` 的独立副本。
 
+## 当前状态（先看这里）
+
+| 项 | 值 |
+|----|----|
+| 当前步骤 | **E05 pilot3 已完成**（有效结果）；E06/E07 为中间版本/污染诊断 |
+| 当前代码 | m2.v3（L4 硬约束 + mode 归一化 + mode 可见性修正） |
+| 下一步 | **E08 Pilot4**：20 条 dev，验收 mode ≥0.80、usage ≥0.50、L4=0、覆盖 ≥0.75 |
+| 完整记录 | [EXPERIMENTS.md](EXPERIMENTS.md)（每步一份报告 + 原始结果目录） |
+| 污染警告 | `results/test_premature/` 是提前跑的 test，**不能再当留出集** |
+
 ## 目录
 
 ```text
@@ -66,10 +76,10 @@ python data-module/tools/eval_agent.py \
 
 每次运行的 `meta.txt` 记录模型/量化/GPU/命令参数；`summary.json` 记录 outcome 计数。
 
-## 下一步（完整 runbook 见 m2-server/README.md §11）
+## 下一步（完整 runbook 见 m2-server/README.md §11；记录见 EXPERIMENTS.md）
 
 1. **同步代码**：本地 `git add -A && commit && push`；服务器 `git pull`，`pytest tests` 应 5 passed。
-2. **Pilot4**（m2.v3，修正 mode 过度推断）：20 条 dev、6 步，结果进 `results/pilot4/`。
+2. **E08 Pilot4**（m2.v3，修正 mode 过度推断）：20 条 dev、6 步，结果进 `results/pilot4/`。
    判据：L4 误报 0、生产 usage ≥0.50、生产 mode ≥0.80、覆盖 ≥0.75。
 3. **通过** → `RUN=dev_v3` 跑 138 条；**usage 不达标** → 14B AWQ 先跑 20 条（`RUN=pilot4_14b`）。
 4. **test 集**：`test_premature` 已污染，不能当留出集；prompt 冻结后另起 `test_v1` 跑一次。

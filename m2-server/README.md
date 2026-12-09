@@ -6,6 +6,10 @@
 > 来源：从主仓库 `system-module/agent/` 与 `data-module/schemas/` 打包（2026-12-09，freeze v2.1）。
 > 与主仓库的差异：去掉了 monorepo 的相对路径，新增 vLLM/Ollama 适配器与批量 CLI。
 
+> **当前实验**：E05 pilot3 已完成（覆盖 95%、usage 0.80、L4=0、mode 0.20）；
+> **下一步 E08 Pilot4**（m2.v3，20 条 dev）。完整进度与每步报告见
+> [../EXPERIMENTS.md](../EXPERIMENTS.md)。
+
 ## 目录
 
 ```text
@@ -224,7 +228,7 @@ python data-module/tools/eval_agent.py \
 评测会输出：覆盖率、字段准确率（primitive/mode/key_size/usage）、元组全对率、
 弃权原因分布、生产/L4 分层、L4 误报率、分仓库统计。
 
-## 11. 下一轮实验 Runbook（Pilot3 → dev）
+## 11. 下一轮实验 Runbook（E08 Pilot4 → E09 dev_v3）
 
 ### 11.1 本轮代码改了什么（pilot2 之后）
 
@@ -281,7 +285,7 @@ export MODEL_QUANT=gguf-q4_k_m
 **pilot3 的 usage 已达标，但 mode 只有 0.20**：模型把 `digestmod=hash_func` 的 HMAC 过度填成
 `HMAC-SHA256`，而标注是 `null`。m2.v3 已改为“仅在可见时填”，下一步用 Pilot4 验证。
 
-### 11.4 Step 2：Pilot4（20 条 dev，6 步，m2.v3）
+### 11.4 Step 2：E08 Pilot4（20 条 dev，6 步，m2.v3）
 
 
 ```bash

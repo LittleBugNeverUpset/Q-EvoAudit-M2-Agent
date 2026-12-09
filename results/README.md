@@ -30,5 +30,6 @@ python data-module/tools/eval_agent.py \
 | `dev_v2/` | 138 条 dev | 同上 | 中间版本：usage 0.489、L4 0；含旧 mode 输出，非最终 |
 | `test_premature/` | 162 条 test | 同上 | **提前跑的测试集，已污染**，仅作诊断，不作留出集 |
 
+> 实验步骤与决策记录见 [../EXPERIMENTS.md](../EXPERIMENTS.md)。
 > 结果命名不要覆盖：新实验用新的 `RUN`，保留历史便于对比。
 > `meta.txt` 从 m2.v3 起记录 `git_commit` / `git_dirty_files`，用于定位运行时代码版本。
