@@ -14,7 +14,7 @@
 | 主模型 | **14B（Ollama q4_K_M）**；7B 作小模型对照 |
 | 中间版本（非最终） | E06 dev_v2、E07 test_premature |
 | 污染警告 | `test_premature` 已提前跑过 test 集，**不能再当留出集** |
-| **下一步** | **E13**：新增 2–3 个仓库，构造干净的 test 集（现有 test 已污染） |
+| **下一步** | **E14**：用 14B 在 test_v1（60 条，已仲裁）上跑最终评测 |
 | 说明 | 14B 在 L4 上倾向弃权（62/83），FP=0；论文需说明 |
 
 ### 当前 M2 配置（已冻结）
@@ -26,11 +26,27 @@
 | 预算 | 6 步工具、`format=json` |
 | dev 结果 | 生产 usage 0.731、元组 0.615、生产覆盖 94.5%、L4 误报 0 |
 
-### 下一步（E13，不需要立即跑服务器）
+### E13：test_v1（已完成标注/仲裁）
 
-现有 13 个仓库的 dev 已用于调参，test 集（`test_premature`）已污染。
-E13 需要**新增 2–3 个不同领域的仓库**（TLS 服务端 / 钱包 / 云服务等），
-重新扫描、标注，构造干净的 `test_v1`。在此之前，服务器不需要再跑现有仓库。
+新增 3 个新领域仓库，扫描并生成干净留出集：
+
+| 仓库 | 领域 | 扫描（生产/L4） | test_v1 |
+|------|------|-----------------|---------|
+| unseen_mina_sshd | SSH 服务端 | 18 / 46 | 18 + 8 |
+| unseen_pycoin | 钱包 | 18 / 6 | 18 + 4 |
+| unseen_tlslite_ng | TLS | 6 / 18 | 6 + 6 |
+
+- 工单：`data-module/annotations/pilot/tickets/tickets_test_v1.{csv,jsonl}`（60 条）
+- 说明：`TEST_V1.md`
+- 标注/仲裁已完成：`adjudicated_test_v1.jsonl`（60 条）；usage κ=0.851、effort 加权 κ=0.977。
+- 下一步 E14：服务器用 14B 跑 test_v1：
+
+  ```bash
+  cd m2-server
+  RUN=test_v1 MAX_TOOL_STEPS=6 TICKETS=data/tickets_test_v1.jsonl \
+  MODEL=qwen2.5-coder:14b BACKEND=ollama BASE_URL=http://localhost:11434 \
+  bash scripts/run_batch.sh
+  ```
 
 ## 步骤索引
 
@@ -48,6 +64,7 @@ E13 需要**新增 2–3 个不同领域的仓库**（TLS 服务端 / 钱包 / �
 | [E10](experiments/E10-dev-v3-14b.md) | 完成（诊断，非公平） | 12-09 | 14B 消融 | 138 dev | `results/dev_v3_14b/` | 覆盖 26%，102 弃权（~83 L4） | 修 L4 表述 → E11/E12 |
 | [E11](experiments/E11-dev-v4-7b.md) | **完成（有效）** | 12-09 | 7B m2.v4 | 138 dev | `results/dev_v4/` | usage 0.648、mode 0.907、生产覆盖 98.2%、L4 0 | 对照 |
 | [E12](experiments/E12-dev-v4-14b.md) | **完成（有效）** | 12-09 | 14B m2.v4 | 138 dev | `results/dev_v4_14b/` | usage **0.731**、元组 **0.615**、L4 0 | **主模型：14B** |
+| E13 | **完成** | 12-09 | 干净 test_v1 标注 | 60 条 | — | usage κ=0.851、effort 加权 κ=0.977；共识 60 条 | 进入 E14 |
 
 ## 如何新增一步
 
