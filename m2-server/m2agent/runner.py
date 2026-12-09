@@ -84,6 +84,26 @@ Ticket fields `difficulty` and `l4_subtype` are part of the evidence:
   Its usage is usually Test_Vector; do NOT report production signing/encryption unless
   the surrounding code shows it is actually executed as production logic.
 - `notes` may contain the locator's path classification; it is a hint, not proof.
+
+Mode/curve conventions (follow the annotation guide):
+- HMAC: `mode` = "HMAC-<HASH>" (e.g. HMAC-SHA256); infer the hash from digestmod/algorithm.
+- AES: `mode` = GCM / CBC / CTR / ...; `key_size` in bits when visible.
+- EC: put the curve in `curve` (P-256, P-384, P-521, secp256k1, ...); `key_size` stays null.
+- RSA: `mode` = PKCS1v15 / PSS / OAEP when visible; `key_size` in bits.
+
+Usage guidance:
+- Authentication_Signature: signing/verifying non-token data, including auxiliary HMAC
+  inside a signature implementation (e.g. RFC6979 nonce derivation).
+- Token_Signing: issuing/verifying JWT/JWS/session tokens.
+- Data_At_Rest_Encryption vs Data_In_Transit_Encryption: stored data vs transport.
+- Key_Exchange: DH/ECDH/KEM agreement.
+- If the window does not show the enclosing function/class or where the value comes from,
+  call `inspect_code_window` or `grep_repo` before finalizing. Do not answer from the
+  call site alone when usage depends on surrounding code.
+
+Hard rule for L4 tickets:
+- If `difficulty` is L4_Hard_Negative or `l4_subtype` is TEST_CODE, `usage` MUST be
+  "Test_Vector". This overrides call-site semantics. If you cannot comply, abstain.
 """
 
 TOOL_DOCS = """Available tools (read-only, budgeted):
@@ -257,6 +277,7 @@ def run_ticket(
     prompt_version: str = "m2.v0",
     run_id: Optional[str] = None,
     verifier_retries: int = 1,
+    l4_retries: int = 1,
     now: Optional[datetime] = None,
 ) -> Trace:
     started_at = now or datetime.now(timezone.utc)
@@ -327,6 +348,22 @@ def run_ticket(
                     reason=payload.get("abstain_reason") or "model abstained",
                     run_id=run_id, started_at=started_at,
                 )
+            difficulty = str(getattr(_get(ticket, "difficulty"), "value", _get(ticket, "difficulty")))
+            subtype = str(getattr(_get(ticket, "l4_subtype"), "value", _get(ticket, "l4_subtype")))
+            is_l4 = difficulty.endswith("L4_Hard_Negative") or subtype.endswith("TEST_CODE")
+            if is_l4 and payload.get("usage") != "Test_Vector":
+                if l4_retries > 0:
+                    l4_retries -= 1
+                    messages.append({"role": "assistant", "content": raw})
+                    messages.append({"role": "user", "content":
+                        "This ticket is an L4 test-code decoy (difficulty=L4_Hard_Negative or "
+                        "l4_subtype=TEST_CODE). `usage` MUST be \"Test_Vector\". Re-emit the final JSON."})
+                    continue
+                return _abstain_trace(
+                    ticket=ticket, model=model, prompt_version=prompt_version, steps=steps,
+                    reason="L4 decoy not classified as Test_Vector", run_id=run_id, started_at=started_at,
+                )
+
             if not payload.get("evidence_file_line") or not payload.get("evidence_quote"):
                 if verifier_retries > 0:
                     verifier_retries -= 1
