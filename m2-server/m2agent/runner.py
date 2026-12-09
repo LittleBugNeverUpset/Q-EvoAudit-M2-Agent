@@ -87,6 +87,8 @@ Ticket fields `difficulty` and `l4_subtype` are part of the evidence:
 
 Mode/curve conventions (follow the annotation guide):
 - HMAC: `mode` = "HMAC-<HASH>" (e.g. HMAC-SHA256); infer the hash from digestmod/algorithm.
+- If mode/curve is not visible, use JSON null (never the string "Unknown"); never copy a code
+  expression (e.g. `self.curve`) into `mode`/`curve`.
 - AES: `mode` = GCM / CBC / CTR / ...; `key_size` in bits when visible.
 - EC: put the curve in `curve` (P-256, P-384, P-521, secp256k1, ...); `key_size` stays null.
 - RSA: `mode` = PKCS1v15 / PSS / OAEP when visible; `key_size` in bits.
@@ -220,6 +222,19 @@ def build_messages(ticket: Any, preview: str) -> list[dict[str, str]]:
         {"role": "user", "content": user},
     ]
 
+
+def _clean_mode(value):
+    """Normalise model output for mode/curve: no literal "Unknown", no code expressions."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if text.lower() in {"unknown", "none", "null", "n/a", "na", "-", ""}:
+        return None
+    if any(ch in text for ch in "()."):
+        return None
+    return text
 
 def _verifier_result(result) -> VerifierResult:
     return VerifierResult(
@@ -399,8 +414,8 @@ def run_ticket(
             try:
                 output = TraceOutput(
                     primitive=payload.get("primitive"),
-                    mode=payload.get("mode"),
-                    curve=payload.get("curve"),
+                    mode=_clean_mode(payload.get("mode")),
+                    curve=_clean_mode(payload.get("curve")),
                     key_size=payload.get("key_size"),
                     usage=payload.get("usage"),
                     resolution=Resolution.RESOLVED if result.passed else Resolution.FAILED_EVIDENCE,

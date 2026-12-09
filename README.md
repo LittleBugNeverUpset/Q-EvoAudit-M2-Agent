@@ -66,18 +66,11 @@ python data-module/tools/eval_agent.py \
 
 每次运行的 `meta.txt` 记录模型/量化/GPU/命令参数；`summary.json` 记录 outcome 计数。
 
-## 下一步（详细命令见 m2-server/README.md §11）
+## 下一步（完整 runbook 见 m2-server/README.md §11）
 
-1. **同步修正**：`git pull` 拿到新的 `runner.py`（带 difficulty/l4_subtype、枚举与别名提示）
-   和 `run_batch.sh`（支持 `MAX_TOOL_STEPS`）。
-2. **pilot2**：20 条 dev、6 步，结果放 `results/pilot2/`；看 L4 误报是否 <20%、
-   schema error 是否降到个位数、生产覆盖是否上升。
-3. **dev 全量**：pilot2 达标后跑 138 条（`RUN=dev_v2`）。
-4. **模型决策**：usage 仍 <0.5 就换 14B AWQ。
-5. **test 集**：prompt 冻结前不跑（162 条，只跑一次）。
-
-## 相关文档（主工作区）
-
-- M2 计划：`docs/plans/M2-plan.md`
-- 首轮结果分析：`docs/analysis/m2-w1-results.md`
-- 评测工具：`data-module/tools/eval_agent.py`
+1. **同步代码**：本地 `git add -A && commit && push`；服务器 `git pull`，`pytest tests` 应 5 passed。
+2. **Pilot3**：20 条 dev、6 步，结果进 `results/pilot3/`。判据：L4 误报 0、schema error 0、
+   生产 usage ≥0.50、生产 mode ≥0.80、覆盖 ≥0.75。
+3. **通过** → `RUN=dev_v2` 跑 138 条；**usage 不达标** → 14B AWQ 先跑 20 条（`RUN=pilot3_14b`）。
+4. **test 集**（162 条）在 prompt 冻结前不跑。
+5. 每次实验：服务器 commit `results/<RUN>/` → push；本地 pull 后跑 `eval_agent.py`。

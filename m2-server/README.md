@@ -224,18 +224,134 @@ python data-module/tools/eval_agent.py \
 评测会输出：覆盖率、字段准确率（primitive/mode/key_size/usage）、元组全对率、
 弃权原因分布、生产/L4 分层、L4 误报率、分仓库统计。
 
-## 11. 下一步（按顺序）
+## 11. 下一轮实验 Runbook（Pilot3 → dev）
 
-1. **同步本次修正**：`git pull` 拿到新的 `m2agent/runner.py`（ticket 带 difficulty/l4_subtype，
-   提示列出枚举与别名）和 `scripts/run_batch.sh`（支持 `MAX_TOOL_STEPS`）。
-2. **Pilot2（20 条 dev，6 步）**：
-   ```bash
-   RUN=pilot2 LIMIT=20 MAX_TOOL_STEPS=6 TICKETS=data/tickets_dev.jsonl \
-   MODEL_HASH=<ollama-digest> MODEL_QUANT=gguf-q4_k_m \
-   bash scripts/run_batch.sh
-   ```
-   看三件事：L4 误报是否从 56.6% 降到 <20%；schema error 是否从 21 降到个位数；
-   生产覆盖是否从 49% 上升。结果 commit + push。
-3. **dev 全量**：pilot2 达标后跑 138 条，`RUN=dev_v2`。
-4. **模型决策**：若 usage 准确率仍 <0.5，换 14B AWQ（只改 `MODEL`/`BASE_URL`）。
-5. **test 集**：prompt 冻结前不跑。
+### 11.1 本轮代码改了什么（pilot2 之后）
+
+| 修正 | 行为 |
+|------|------|
+| **L4 硬约束** | L4/TEST_CODE 且 `usage != Test_Vector`：重试一次；仍不遵守 → `Abstain`。L4 误报最坏为 0 |
+| **mode/curve 归一化** | 模型输出 `"Unknown"`/代码表达式（如 `self.curve`）→ 存为 `null` |
+| **usage 定义** | AuthSig（含签名实现内部 HMAC）、Token_Signing、At_Rest/In_Transit、Key_Exchange |
+| **mode 约定** | HMAC→`HMAC-<HASH>`；AES→GCM/CBC；EC→curve；RSA→填充 |
+| **探索提示** | 窗口看不到外层函数/取值来源时，先调 `inspect_code_window`/`grep_repo` |
+
+测试：主仓库 **96 passed**，本包 **5 passed**。
+
+### 11.2 Step 0：同步代码
+
+本地（工作区 `deploy/`）：
+
+```bash
+cd deploy
+git add -A
+git commit -m "m2: L4 hard rule + mode normalisation + usage/mode guidance"
+git push
+```
+
+服务器：
+
+```bash
+cd deploy && git pull
+cd m2-server
+python -m pytest tests -q        # 期望 5 passed
+```
+
+### 11.3 Step 1：环境自检
+
+```bash
+# 模型在跑
+curl -s http://localhost:11434/api/tags | head
+# dev 需要的 5 个仓库都在
+ls repos/seed_pyjwt repos/seed_python_rsa repos/seed_python_ecdsa \
+   repos/unseen_python_jose repos/unseen_jjwt
+# 记录模型 digest（pilot2 用的是这个）
+export MODEL_HASH=sha256:dae161e27b0e90dd1856c8bb3209201fd6736d8eb66298e75ed87571486f4364
+export MODEL_QUANT=gguf-q4_k_m
+```
+
+### 11.4 Step 2：Pilot3（20 条 dev，6 步）
+
+```bash
+cd m2-server
+RUN=pilot3 LIMIT=20 MAX_TOOL_STEPS=6 TICKETS=data/tickets_dev.jsonl \
+MODEL=qwen2.5-coder:7b BACKEND=ollama BASE_URL=http://localhost:11434 \
+MODEL_HASH=$MODEL_HASH MODEL_QUANT=$MODEL_QUANT \
+bash scripts/run_batch.sh
+```
+
+产物在 `../results/pilot3/`：`traces.jsonl`、`summary.json`、`meta.txt`。
+
+### 11.5 Step 3：回传结果
+
+```bash
+cd ..          # deploy/
+git add results/pilot3
+git commit -m "results: pilot3 (7B, L4 hard rule + normalisation)"
+git push
+```
+
+本地 `git pull` 后分析：
+
+```bash
+python data-module/tools/eval_agent.py \
+  --traces deploy/results/pilot3/traces.jsonl \
+  --out data-module/eval/m2_pilot3_metrics.json \
+  --md data-module/eval/m2_pilot3_report.md
+```
+
+### 11.6 Step 4：按阈值决策
+
+| 指标 | 通过线 | 说明 |
+|------|-------:|------|
+| L4 误报 | **0**（或全部弃权） | 硬约束应保证 |
+| schema error | 0 | 约束解码 |
+| 生产 usage | ≥ 0.50 | 核心指标 |
+| 生产 mode | ≥ 0.80 | 归一化后应明显上升 |
+| 覆盖 | ≥ 0.75 | 若 <0.5 说明过度弃权 |
+
+**通过** → 跑 dev 全量（同一模型）：
+
+```bash
+RUN=dev_v2 TICKETS=data/tickets_dev.jsonl MAX_TOOL_STEPS=6 \
+MODEL=qwen2.5-coder:7b BACKEND=ollama BASE_URL=http://localhost:11434 \
+MODEL_HASH=$MODEL_HASH MODEL_QUANT=$MODEL_QUANT \
+bash scripts/run_batch.sh
+```
+
+**usage < 0.5** → 换 14B AWQ，先跑同一批 20 条：
+
+```bash
+# 另开一个终端启动 vLLM（4090 24G，4-bit）
+vllm serve Qwen/Qwen2.5-Coder-14B-Instruct-AWQ \
+  --port 8000 --max-model-len 8192 \
+  --gpu-memory-utilization 0.90 --quantization awq \
+  --guided-decoding-backend outlines
+
+# 跑 pilot3_14b
+RUN=pilot3_14b LIMIT=20 MAX_TOOL_STEPS=6 TICKETS=data/tickets_dev.jsonl \
+MODEL=Qwen/Qwen2.5-Coder-14B-Instruct-AWQ BACKEND=openai \
+BASE_URL=http://localhost:8000/v1 \
+MODEL_HASH=<vllm-model-sha> MODEL_QUANT=awq-int4 \
+bash scripts/run_batch.sh
+```
+
+14B 也 <0.5 → **停下来**：说明瓶颈在任务定义（usage 需要调用方/业务上下文），
+不是模型规模；不要继续烧 test 集。
+
+### 11.7 不要做
+
+- 不要跑 `tickets_test.jsonl`（162 条）：prompt 冻结前只跑一次。
+- 不要跳过 pilot 直接跑 dev。
+- 不要提交 `repos/`、模型权重、`.venv/`。
+- 不要修改 `results/` 里的历史目录；每次实验用新的 `RUN`。
+
+### 11.8 命名约定
+
+| 实验 | RUN |
+|------|-----|
+| 7B pilot | `pilot3` |
+| 14B pilot | `pilot3_14b` |
+| 7B dev 全量 | `dev_v2` |
+| 14B dev 全量 | `dev_v2_14b` |
+| test（最后） | `test_v1` |
