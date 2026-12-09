@@ -9,9 +9,9 @@ git 树里，让本地与服务器通过 `git pull/push` 同步，不再手工�
 
 | 项 | 值 |
 |----|----|
-| 当前步骤 | **E08 pilot4 已完成**：usage 0.90、L4 0；mode 守卫后 1.00 |
+| 当前步骤 | **E09 dev_v3 已完成**：覆盖 87%、usage 0.674、mode 0.891、L4 0（全部验收线通过） |
 | 当前代码 | m2.v3（L4 硬约束 + mode 归一化 + mode 可见性修正） |
-| 下一步 | **E09 dev_v3**：138 条 dev（m2.v3 + HMAC 证据守卫） |
+| 下一步 | **E10 dev_v3_14b**：Ollama 14B（q4_K_M）消融（同一批 138 条） |
 | 完整记录 | [EXPERIMENTS.md](EXPERIMENTS.md)（每步一份报告 + 原始结果目录） |
 | 污染警告 | `results/test_premature/` 是提前跑的 test，**不能再当留出集** |
 
@@ -48,7 +48,7 @@ cd deploy
 git pull
 cd m2-server
 RUN=pilot2 LIMIT=20 MAX_TOOL_STEPS=6 TICKETS=data/tickets_dev.jsonl \
-MODEL=Qwen/Qwen2.5-Coder-7B-Instruct \
+MODEL=qwen2.5-coder:7b BACKEND=ollama BASE_URL=http://localhost:11434 \
 bash scripts/run_batch.sh          # 结果写到 ../results/pilot2/
 cd ..
 git add results/pilot2 && git commit -m "results: pilot2" && git push
@@ -64,7 +64,7 @@ python data-module/tools/eval_agent.py \
 
 - 不要在服务器上 `git add repos/`：仓库由 `python m2-server/scripts/fetch_repos.py` 就地克隆，
   已在 `.gitignore` 中排除。
-- 模型权重不在仓库里；服务器本地加载（vLLM/Ollama）。
+- 模型权重不在仓库里；服务器用 Ollama 本地加载。
 
 ## 结果索引
 
@@ -79,8 +79,8 @@ python data-module/tools/eval_agent.py \
 ## 下一步（完整 runbook 见 m2-server/README.md §11；记录见 EXPERIMENTS.md）
 
 1. **同步代码**：本地 `git add -A && commit && push`；服务器 `git pull`，`pytest tests` 应 5 passed。
-2. **E09 dev_v3**：138 条 dev、6 步，结果进 `results/dev_v3/`。判据：L4 误报 0、
-   生产 usage ≥0.50、生产 mode ≥0.80、覆盖 ≥0.80；并看前 20 条是否复现 mode 10/10。
-3. **通过** → 进入 M3 接口/后续分析；**usage 不达标** → 14B AWQ 跑同一批（`RUN=dev_v3_14b`）。
+2. **E10 dev_v3_14b**：`ollama pull qwen2.5-coder:14b`，同一批 138 条，结果进 `results/dev_v3_14b/`。
+   判据：L4=0、usage ≥0.70、mode ≥0.85、覆盖 ≥0.80，并与 E09（7B）对比。
+3. **14B 更优** → 论文主结果用 14B，7B 作小模型对照；无明显提升 → 转 M3 接口与错误分析。
 4. **test 集**：`test_premature` 已污染，不能当留出集；prompt 冻结后另起 `test_v1` 跑一次。
 5. 每次实验：服务器 commit `results/<RUN>/` → push；本地 pull 后跑 `eval_agent.py`。

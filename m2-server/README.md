@@ -6,8 +6,8 @@
 > 来源：从主仓库 `system-module/agent/` 与 `data-module/schemas/` 打包（2026-12-09，freeze v2.1）。
 > 与主仓库的差异：去掉了 monorepo 的相对路径，新增 vLLM/Ollama 适配器与批量 CLI。
 
-> **当前实验**：E08 pilot4 已完成（覆盖 95%、usage 0.90、L4=0；mode 守卫后 1.00）；
-> **下一步 E09 dev_v3**（138 条 dev）。完整进度与每步报告见
+> **当前实验**：E09 dev_v3 已完成（覆盖 87%、usage 0.674、mode 0.891、L4=0，全部验收线通过）；
+> **下一步 E10 dev_v3_14b**（Ollama 14B q4_K_M 消融）。完整进度与每步报告见
 > [../EXPERIMENTS.md](../EXPERIMENTS.md)。
 
 ## 目录
@@ -39,10 +39,8 @@ deploy/                        # git 仓库根
 ## 1. 环境
 
 - Python ≥ 3.10
-- 模型服务二选一：
-  - **vLLM**（推荐，支持 JSON Schema 约束解码）：`pip install vllm`
-  - **Ollama**：本机装 Ollama，`ollama pull qwen2.5-coder:7b`
-- 显存参考：7B fp16 ≈ 16GB；7B AWQ/4bit ≈ 6–8GB；14B fp16 ≈ 28GB；14B 4bit ≈ 9–11GB。
+- **模型服务：Ollama（当前使用）**；vLLM 仅作为可选替代。
+- 显存参考（Ollama 默认量化）：7B ≈ 4.7 GB；14B q4_K_M ≈ 9 GB；均可在 4090 24G 上跑。
 
 ```bash
 cd m2-server
@@ -51,44 +49,37 @@ pip install -r requirements.txt
 # 可选：pip install -e .   （安装 m2-agent 命令与 dev 依赖用 pip install -e ".[dev]"）
 ```
 
-## 2. 启动模型服务
-
-vLLM（OpenAI 兼容，端口 8000）：
+## 2. 启动模型服务（Ollama）
 
 ```bash
-vllm serve Qwen/Qwen2.5-Coder-7B-Instruct \
-  --port 8000 --max-model-len 16384 \
-  --guided-decoding-backend outlines
+ollama serve                     # 默认 11434
+ollama pull qwen2.5-coder:7b     # 已完成
+ollama list                      # 记录 digest，填到 MODEL_HASH
 ```
 
-Ollama（端口 11434）：
+### 单卡 4090 24G 跑 14B（Ollama）
 
 ```bash
-ollama serve
-ollama pull qwen2.5-coder:7b
+ollama pull qwen2.5-coder:14b    # 默认 q4_K_M，约 9 GB，24G 显存足够
 ```
 
-> 约束解码：vLLM 较新版本支持 `response_format=json_schema`；若服务返回 400，
-> 客户端会自动降级为 `json_object` 再重试一次。也可用 `--json-mode object|none` 手动指定。
+| 模型 | 默认量化 | 权重 | 8k 上下文 | 结论 |
+|------|----------|-----:|-----------|------|
+| qwen2.5-coder:7b | q4_K_M | ~4.7 GB | 宽裕 | 已在用 |
+| qwen2.5-coder:14b | q4_K_M | ~9 GB | 宽裕 | E10 用这个 |
 
-### 单卡 4090 24G 跑 14B
+本任务 prompt 很短（系统提示 + 工单 + 窗口 ≈ 1.5–2k tokens），8k 上下文足够。
+Ollama 客户端使用 `format="json"`；不做 JSON Schema 约束解码（vLLM 才支持 `guided_json`）。
 
-14B 的 fp16 权重约 28GB，24G 放不下；用 **4-bit AWQ/GPTQ** 权重即可：
+<details>
+<summary>可选：vLLM（不建议，除非需要 schema 约束解码）</summary>
 
 ```bash
-vllm serve Qwen/Qwen2.5-Coder-14B-Instruct-AWQ   --port 8000 --max-model-len 8192   --gpu-memory-utilization 0.90 --quantization awq   --guided-decoding-backend outlines
+vllm serve Qwen/Qwen2.5-Coder-7B-Instruct --port 8000 --max-model-len 16384
+# 14B 需 4-bit：Qwen/Qwen2.5-Coder-14B-Instruct-AWQ --quantization awq
 ```
-
-显存估算（14B）：
-
-| 精度 | 权重 | 8k 上下文 KV + 激活 | 结论 |
-|------|-----:|--------------------:|------|
-| fp16 | ~28 GB | — | 放不下 |
-| 8-bit | ~14 GB | ~3–5 GB | 8k 可跑，16k 偏紧 |
-| 4-bit（AWQ/GPTQ） | ~8.5 GB | ~3–5 GB | 8k/16k 都宽裕 |
-
-本任务的 prompt 很短（系统提示 + 工单 + 窗口 ≈ 1.5–2k tokens，工具观察再加几百），
-**8k 上下文足够**，不需要 32k。批量 300 条在 4090 上大约 1–3 小时（取决于输出长度）。
+调用时用 `--backend openai --base-url http://localhost:8000/v1`。
+</details>
 
 ## 3. 准备仓库（按 pin 克隆）
 
@@ -104,7 +95,8 @@ python scripts/fetch_repos.py                            # 全部 13 个（约 1
 
 ```bash
 # 结果写到 ../results/smoke/
-RUN=smoke LIMIT=1 TICKETS=data/tickets_sample.jsonl MODEL=Qwen/Qwen2.5-Coder-7B-Instruct bash scripts/run_batch.sh
+RUN=smoke LIMIT=1 TICKETS=data/tickets_sample.jsonl \
+MODEL=qwen2.5-coder:7b BACKEND=ollama bash scripts/run_batch.sh
 ```
 
 或 `BASE_URL=... MODEL=... bash scripts/smoke.sh`（默认输出 `../results/smoke/traces.jsonl`）。
@@ -114,7 +106,7 @@ RUN=smoke LIMIT=1 TICKETS=data/tickets_sample.jsonl MODEL=Qwen/Qwen2.5-Coder-7B-
 所有运行都通过 `scripts/run_batch.sh`，结果自动落到 `../results/<RUN>/`：
 
 ```bash
-RUN=dev_full TICKETS=data/tickets_dev.jsonl MODEL=Qwen/Qwen2.5-Coder-14B-Instruct-AWQ MAX_TOOL_STEPS=6 bash scripts/run_batch.sh
+RUN=dev_full TICKETS=data/tickets_dev.jsonl MODEL=qwen2.5-coder:14b BACKEND=ollama MAX_TOOL_STEPS=6 bash scripts/run_batch.sh
 ```
 
 每次运行生成：
@@ -140,7 +132,7 @@ git add -A && git commit -m "m2: ..." && git push
 git pull
 cd m2-server
 RUN=pilot2 LIMIT=20 MAX_TOOL_STEPS=6 TICKETS=data/tickets_dev.jsonl \
-MODEL=Qwen/Qwen2.5-Coder-7B-Instruct \
+MODEL=qwen2.5-coder:7b BACKEND=ollama BASE_URL=http://localhost:11434 \
 bash scripts/run_batch.sh
 cd ..
 git add results/pilot2 && git commit -m "results: pilot2" && git push
@@ -228,7 +220,7 @@ python data-module/tools/eval_agent.py \
 评测会输出：覆盖率、字段准确率（primitive/mode/key_size/usage）、元组全对率、
 弃权原因分布、生产/L4 分层、L4 误报率、分仓库统计。
 
-## 11. 下一轮实验 Runbook（E08 Pilot4 → E09 dev_v3）
+## 11. 下一轮实验 Runbook（E09 → E10 14B 消融）
 
 ### 11.1 本轮代码改了什么（pilot2 之后）
 
@@ -280,32 +272,37 @@ export MODEL_QUANT=gguf-q4_k_m
 |------|-----:|-----------:|--------:|------|
 | pilot3（20） | 95% | **0.80** | 0 | L4 硬约束与归一化生效 |
 | dev_v2（138） | 89% | 0.489 | 0 | 中间版本，含旧 mode 输出 |
-| pilot4（20） | 95% | **0.90** | 0 | mode 原始 0.20，HMAC 证据守卫后 1.00 |
+| pilot4（20） | 95% | **0.90** | 0 | mode 原始 0.20，HMAC 守卫后 1.00 |
+| dev_v3（138） | 87% | **0.674** | 0 | mode 0.891；7B 验收通过 |
 | test_premature（162） | 86% | 0.451 | 5/52 | **提前跑，已污染**，仅诊断 |
 
-**pilot4 的 usage 与 L4 已达标**；mode 原始输出仍是 0.20（`hmac.new(..., hash_func)` 被填成
-`HMAC-SHA256`）。已加确定性守卫：引用行不含 sha/HS token 时把 `HMAC-<HASH>` 存为 `null`；
-用 pilot4 原始输出重算为 **10/10**。
+**dev_v3（7B）已通过全部验收线**：usage 0.674、mode 0.891、L4 0、覆盖 83.6%。
+下一步用 Ollama 14B（q4_K_M）做模型规模消融，确认是否值得作为主结果。
 
-### 11.4 Step 2：E09 dev_v3（138 条 dev，6 步，m2.v3 + HMAC 守卫）
-
+### 11.4 Step 2：E10 dev_v3_14b（138 条 dev，Ollama 14B）
 
 ```bash
+# 拉模型（首次）
+ollama pull qwen2.5-coder:14b
+ollama list | grep qwen2.5-coder:14b    # 记下 ID/digest
+
+# 同一批 138 条
 cd m2-server
-RUN=dev_v3 MAX_TOOL_STEPS=6 TICKETS=data/tickets_dev.jsonl \
-MODEL=qwen2.5-coder:7b BACKEND=ollama BASE_URL=http://localhost:11434 \
-MODEL_HASH=$MODEL_HASH MODEL_QUANT=$MODEL_QUANT \
+export MODEL_HASH=<上一步的 digest>
+export MODEL_QUANT=q4_K_M
+RUN=dev_v3_14b MAX_TOOL_STEPS=6 TICKETS=data/tickets_dev.jsonl \
+MODEL=qwen2.5-coder:14b BACKEND=ollama BASE_URL=http://localhost:11434 \
 bash scripts/run_batch.sh
 ```
 
-产物在 `../results/dev_v3/`：`traces.jsonl`、`summary.json`、`meta.txt`。
+产物在 `../results/dev_v3_14b/`：`traces.jsonl`、`summary.json`、`meta.txt`。
 
 ### 11.5 Step 3：回传结果
 
 ```bash
 cd ..          # deploy/
-git add results/dev_v3
-git commit -m "results: dev_v3 (7B, m2.v3 + HMAC evidence guard)"
+git add results/dev_v3_14b
+git commit -m "results: dev_v3_14b (Ollama 14B q4_K_M)"
 git push
 ```
 
@@ -313,39 +310,25 @@ git push
 
 ```bash
 python data-module/tools/eval_agent.py \
-  --traces deploy/results/dev_v3/traces.jsonl \
-  --out data-module/eval/m2_dev_v3_metrics.json \
-  --md data-module/eval/m2_dev_v3_report.md
+  --traces deploy/results/dev_v3_14b/traces.jsonl \
+  --out data-module/eval/m2_dev_v3_14b_metrics.json \
+  --md data-module/eval/m2_dev_v3_14b_report.md
 ```
 
 ### 11.6 Step 4：按阈值决策
 
-| 指标 | 通过线 | 说明 |
-|------|-------:|------|
-| L4 误报 | **0** | 硬约束应保证 |
-| 生产 usage | ≥ 0.50 | 核心指标 |
-| 生产 mode | ≥ 0.80 | HMAC 守卫应保证 |
-| 覆盖 | ≥ 0.80 | 138 条整体 |
-| 前 20 条 mode | 10/10 | 验证守卫复现 |
+| 指标 | 通过线 | 对比 E09（7B） |
+|------|-------:|-----------------|
+| L4 误报 | 0 | 0 |
+| 生产 usage | ≥ 0.70 | 0.674 |
+| 生产 mode | ≥ 0.85 | 0.891 |
+| 覆盖 | ≥ 0.80 | 83.6% |
 
-**通过** → 进入 M2→M3 接口与错误分析；不通过 → 14B：
+**判读**：与 E09（7B）对比 usage / mode。
 
-```bash
-# 另开终端启动 vLLM（4090 24G，4-bit）
-vllm serve Qwen/Qwen2.5-Coder-14B-Instruct-AWQ \
-  --port 8000 --max-model-len 8192 \
-  --gpu-memory-utilization 0.90 --quantization awq \
-  --guided-decoding-backend outlines
-
-# 同一批 138 条
-RUN=dev_v3_14b TICKETS=data/tickets_dev.jsonl MAX_TOOL_STEPS=6 \
-MODEL=Qwen/Qwen2.5-Coder-14B-Instruct-AWQ BACKEND=openai \
-BASE_URL=http://localhost:8000/v1 MODEL_QUANT=awq-int4 \
-bash scripts/run_batch.sh
-```
-
-14B 仍不达标 → **停下来**：瓶颈在任务定义（usage 需要调用方/业务上下文），不是模型规模；
-不要再烧 test 集。
+- 14B 明显更优 → 论文主结果用 14B，7B 作小模型对照；
+- 14B 无提升或更差 → 瓶颈在任务/prompt，不是模型规模；停止加模型，转错误分析与 M3；
+- 无论哪种，都不再碰 test 集（已污染）。
 
 ### 11.7 不要做
 
@@ -361,7 +344,6 @@ bash scripts/run_batch.sh
 |------|-----|
 | 7B pilot | `pilot4` |
 | 7B dev 全量 | `dev_v3` |
-| 14B pilot | `pilot3_14b` |
-
-| 14B dev 全量 | `dev_v2_14b` |
-| test（最后） | `test_v1` |
+| 14B dev 全量（Ollama） | `dev_v3_14b` |
+| 14B pilot（如需） | `pilot4_14b` |
+| test（最后，需新命名） | `test_v1` |
