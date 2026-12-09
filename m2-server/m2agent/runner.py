@@ -47,7 +47,7 @@ from .tools import BudgetExceeded, ToolError, Toolbox
 MAX_TURNS = 12
 
 # Bump whenever SYSTEM_PROMPT changes; traces record this value.
-PROMPT_VERSION = "m2.v3"
+PROMPT_VERSION = "m2.v4"
 
 SYSTEM_PROMPT = """You are a cryptography-migration auditor. You inspect a pinned repository and
 decide, for ONE candidate call site, what cryptographic primitive is used, with which mode/curve
@@ -112,7 +112,9 @@ Usage guidance:
 
 Hard rule for L4 tickets:
 - If `difficulty` is L4_Hard_Negative or `l4_subtype` is TEST_CODE, `usage` MUST be
-  "Test_Vector". This overrides call-site semantics. If you cannot comply, abstain.
+  "Test_Vector". This is a RESOLVED answer, NOT an abstain: cite the annotated call line
+  as evidence. You do not need to determine production usage, and you do not need a source
+  line that literally says "test" — the ticket's path/difficulty is the justification.
 """
 
 TOOL_DOCS = """Available tools (read-only, budgeted):

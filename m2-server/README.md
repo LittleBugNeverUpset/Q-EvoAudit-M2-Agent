@@ -6,8 +6,8 @@
 > 来源：从主仓库 `system-module/agent/` 与 `data-module/schemas/` 打包（2026-12-09，freeze v2.1）。
 > 与主仓库的差异：去掉了 monorepo 的相对路径，新增 vLLM/Ollama 适配器与批量 CLI。
 
-> **当前实验**：E09 dev_v3 已完成（覆盖 87%、usage 0.674、mode 0.891、L4=0，全部验收线通过）；
-> **下一步 E10 dev_v3_14b**（Ollama 14B q4_K_M 消融）。完整进度与每步报告见
+> **当前实验**：E09（7B）已过验收；E10（14B）因 L4 prompt 冲突大量弃权，不作数。
+> **下一步 E11/E12**：用 m2.v4 在同一批 dev 上重跑 7B 与 14B。完整进度与每步报告见
 > [../EXPERIMENTS.md](../EXPERIMENTS.md)。
 
 ## 目录
@@ -273,61 +273,72 @@ export MODEL_QUANT=gguf-q4_k_m
 | pilot3（20） | 95% | **0.80** | 0 | L4 硬约束与归一化生效 |
 | dev_v2（138） | 89% | 0.489 | 0 | 中间版本，含旧 mode 输出 |
 | pilot4（20） | 95% | **0.90** | 0 | mode 原始 0.20，HMAC 守卫后 1.00 |
-| dev_v3（138） | 87% | **0.674** | 0 | mode 0.891；7B 验收通过 |
+| dev_v3（138） | 87% | **0.674** | 0 | 7B 验收通过（m2.v3） |
+| dev_v3_14b（138） | 26% | 0.629 | 0 | 102 弃权（~83 L4），prompt 冲突，不作数 |
 | test_premature（162） | 86% | 0.451 | 5/52 | **提前跑，已污染**，仅诊断 |
 
 **dev_v3（7B）已通过全部验收线**：usage 0.674、mode 0.891、L4 0、覆盖 83.6%。
-下一步用 Ollama 14B（q4_K_M）做模型规模消融，确认是否值得作为主结果。
+E10 的 14B 因 L4 表述冲突大量弃权；m2.v4 把 L4 明确为“可解析答案”后，E11/E12 同 prompt 重跑两模型。
 
-### 11.4 Step 2：E10 dev_v3_14b（138 条 dev，Ollama 14B）
+### 11.4 Step 2：E11 / E12（m2.v4，7B 与 14B 同 prompt）
+
+先拉 14B（首次），并用同一个 prompt 跑两轮：
 
 ```bash
-# 拉模型（首次）
 ollama pull qwen2.5-coder:14b
-ollama list | grep qwen2.5-coder:14b    # 记下 ID/digest
-
-# 同一批 138 条
 cd m2-server
-export MODEL_HASH=<上一步的 digest>
 export MODEL_QUANT=q4_K_M
-RUN=dev_v3_14b MAX_TOOL_STEPS=6 TICKETS=data/tickets_dev.jsonl \
+
+# E11：7B
+RUN=dev_v4 TICKETS=data/tickets_dev.jsonl MAX_TOOL_STEPS=6 \
+MODEL=qwen2.5-coder:7b BACKEND=ollama BASE_URL=http://localhost:11434 \
+bash scripts/run_batch.sh
+
+# E12：14B
+RUN=dev_v4_14b TICKETS=data/tickets_dev.jsonl MAX_TOOL_STEPS=6 \
 MODEL=qwen2.5-coder:14b BACKEND=ollama BASE_URL=http://localhost:11434 \
 bash scripts/run_batch.sh
 ```
 
-产物在 `../results/dev_v3_14b/`：`traces.jsonl`、`summary.json`、`meta.txt`。
+产物：`../results/dev_v4/`、`../results/dev_v4_14b/`。
 
 ### 11.5 Step 3：回传结果
 
 ```bash
 cd ..          # deploy/
-git add results/dev_v3_14b
-git commit -m "results: dev_v3_14b (Ollama 14B q4_K_M)"
+git add results/dev_v4 results/dev_v4_14b
+git commit -m "results: dev_v4 (7B/14B, m2.v4)"
 git push
 ```
 
-本地 `git pull` 后分析：
+本地 `git pull` 后分析（两轮分别跑）：
 
 ```bash
 python data-module/tools/eval_agent.py \
-  --traces deploy/results/dev_v3_14b/traces.jsonl \
-  --out data-module/eval/m2_dev_v3_14b_metrics.json \
-  --md data-module/eval/m2_dev_v3_14b_report.md
+  --traces deploy/results/dev_v4/traces.jsonl \
+  --out data-module/eval/m2_dev_v4_metrics.json \
+  --md data-module/eval/m2_dev_v4_report.md
+
+python data-module/tools/eval_agent.py \
+  --traces deploy/results/dev_v4_14b/traces.jsonl \
+  --out data-module/eval/m2_dev_v4_14b_metrics.json \
+  --md data-module/eval/m2_dev_v4_14b_report.md
 ```
 
 ### 11.6 Step 4：按阈值决策
 
-| 指标 | 通过线 | 对比 E09（7B） |
-|------|-------:|-----------------|
+| 指标 | 通过线 | E09（7B，m2.v3） |
+|------|-------:|------------------:|
 | L4 误报 | 0 | 0 |
 | 生产 usage | ≥ 0.70 | 0.674 |
 | 生产 mode | ≥ 0.85 | 0.891 |
 | 覆盖 | ≥ 0.80 | 83.6% |
 
-**判读**：与 E09（7B）对比 usage / mode。
+**判读**（两模型同 prompt）：
 
 - 14B 明显更优 → 论文主结果用 14B，7B 作小模型对照；
-- 14B 无提升或更差 → 瓶颈在任务/prompt，不是模型规模；停止加模型，转错误分析与 M3；
+- 14B 无提升或更差 → 瓶颈在任务/prompt，不是模型规模；停止加模型，转 M3；
+- 若 L4 仍有大量弃权，检查 prompt v4 是否生效（Trace 的 `prompt_version=m2.v4`）；
 - 无论哪种，都不再碰 test 集（已污染）。
 
 ### 11.7 不要做
@@ -344,6 +355,7 @@ python data-module/tools/eval_agent.py \
 |------|-----|
 | 7B pilot | `pilot4` |
 | 7B dev 全量 | `dev_v3` |
-| 14B dev 全量（Ollama） | `dev_v3_14b` |
+| 14B dev 全量（Ollama） | `dev_v4_14b` |
+| 7B dev 全量（m2.v4） | `dev_v4` |
 | 14B pilot（如需） | `pilot4_14b` |
 | test（最后，需新命名） | `test_v1` |
