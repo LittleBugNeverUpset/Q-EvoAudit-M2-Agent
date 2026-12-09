@@ -27,6 +27,7 @@ def main() -> int:
     ap.add_argument("--registry", default="data/repos.yaml")
     ap.add_argument("--dest", default="repos")
     ap.add_argument("--only", default="", help="comma-separated repo_id list")
+    ap.add_argument("--mirror", default="", help="optional URL prefix, e.g. https://ghfast.top/")
     args = ap.parse_args()
 
     registry = yaml.safe_load(Path(args.registry).read_text(encoding="utf-8"))
@@ -48,8 +49,9 @@ def main() -> int:
                 continue
             print(f"{repo_id}: HEAD {head[:12]} != pinned {entry['commit'][:12]}", file=sys.stderr)
             return 1
-        print(f"{repo_id}: cloning {entry['url']}")
-        run(["git", "clone", "--quiet", entry["url"], str(target)])
+        url = args.mirror + entry["url"] if args.mirror else entry["url"]
+        print(f"{repo_id}: cloning {url}")
+        run(["git", "clone", "--quiet", url, str(target)])
         run(["git", "-C", str(target), "checkout", "--quiet", entry["commit"]])
         head = subprocess.check_output(["git", "-C", str(target), "rev-parse", "HEAD"], text=True).strip()
         if head != entry["commit"]:

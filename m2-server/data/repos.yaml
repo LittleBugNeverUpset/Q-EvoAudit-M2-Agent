@@ -6,7 +6,7 @@
 # - `training_cutoff_risk` records whether the repo is likely in SLM pretraining
 #   data. "high" repos are still useful, but results must be read with
 #   contamination checks (13-gram overlap + commit date vs model cutoff).
-# - Corpus: 13 real repos (3 seed + 10 unseen) + 2 controlled micro-benchmark repos.
+# - Corpus: 16 real repos (3 seed + 13 unseen) + 2 controlled micro-benchmark repos.
 #   The 2026-12-08 additions (javacard/firmware + Spring business layer) broaden the
 #   domains beyond JOSE/JWT libraries.
 
@@ -178,3 +178,37 @@ repos:
     training_cutoff_risk: medium
     contamination_action: check_13gram_and_report
     notes: "Pinned 2026-12-08 (HEAD). Spring Boot admin/business framework; JWT HS512, password hashing, MD5/SHA utilities. Business-layer domain. Widely used in CN, treat contamination as medium."
+
+  # --- 2026-12-09 additions: clean test set (test_v1), new domains ---
+  - repo_id: unseen_mina_sshd
+    url: https://github.com/apache/mina-sshd
+    commit: 19b0977d48f964a08aab8116298d24b717ad02fa
+    pin_status: pinned
+    license_spdx: Apache-2.0
+    language: java
+    role: unseen
+    training_cutoff_risk: medium
+    contamination_action: check_13gram_and_report
+    notes: "Pinned 2026-12-09. Apache MINA SSHD: SSH server/client; JCA Cipher/Signature/KDF. SSH-server domain."
+
+  - repo_id: unseen_tlslite_ng
+    url: https://github.com/tlsfuzzer/tlslite-ng
+    commit: 7e95ea1a86c0d42d8d931ff14134d31f01ce1d76
+    pin_status: pinned
+    license_spdx: NOASSERTION
+    language: python
+    role: unseen
+    training_cutoff_risk: low
+    contamination_action: check_13gram_and_report
+    notes: "Pinned 2026-12-09. Pure-Python TLS implementation (TLS server/client). Mixed license: public domain / BSD / LGPL-2.0; see LICENSE. TLS domain."
+
+  - repo_id: unseen_pycoin
+    url: https://github.com/richardkiss/pycoin
+    commit: a3a5cafd7741d7ed3e506907a22c3ed7c8f443ce
+    pin_status: pinned
+    license_spdx: MIT
+    language: python
+    role: unseen
+    training_cutoff_risk: medium
+    contamination_action: check_13gram_and_report
+    notes: "Pinned 2026-12-09. Python Bitcoin wallet library; hashes/HMAC/ECDSA helpers. Wallet domain."
