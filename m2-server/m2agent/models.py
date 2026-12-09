@@ -153,6 +153,19 @@ class OllamaModel:
         self.max_tokens = max_tokens
         self.timeout = timeout
         self.info = _model_info(model, "ollama", model_hash=model_hash, quant=quant)
+        if model_hash is None:
+            # Ask the local Ollama daemon for the model digest; best effort.
+            try:
+                import requests
+
+                tags = requests.get(f"{self.base_url}/api/tags", timeout=5).json()
+                for item in tags.get("models", []):
+                    names = {item.get("name"), item.get("model")}
+                    if model in names and item.get("digest"):
+                        self.info.hash = item["digest"]
+                        break
+            except Exception:
+                pass
 
     def generate(self, messages: list[dict[str, str]]) -> str:
         import requests

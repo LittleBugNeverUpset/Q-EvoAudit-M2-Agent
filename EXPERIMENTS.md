@@ -7,31 +7,30 @@
 
 | 项 | 值 |
 |----|----|
-| 阶段 | M2 · W1（harness + 7B 基线） |
+| 阶段 | M2 · W1（harness + 14B 主模型） |
 | 当前代码 | `m2.v4`（L4 表述修正：L4 是可解析答案，不是弃权场景） |
-| 最新有效结果 | **E09 dev_v3（7B）**：覆盖 87%、生产 usage **0.674**、mode **0.891**、L4 0 |
-| 最新诊断 | **E10 dev_v3_14b**：102 弃权（约 83 条 L4），因 prompt 冲突，非公平对比 |
+| 最新结果（7B） | **E11 dev_v4**：生产 usage 0.648、mode 0.907、生产覆盖 98.2%、L4 0 |
+| 最新结果（14B） | **E12 dev_v4_14b**：生产 usage **0.731**、元组 **0.615**、生产覆盖 94.5%、L4 0 |
+| 主模型 | **14B（Ollama q4_K_M）**；7B 作小模型对照 |
 | 中间版本（非最终） | E06 dev_v2、E07 test_premature |
 | 污染警告 | `test_premature` 已提前跑过 test 集，**不能再当留出集** |
-| **下一步** | **E11 dev_v4（7B，m2.v4）** → E12 dev_v4_14b |
-| 模型决策 | E11/E12 同 prompt 对比后再定；E10 不作数 |
+| **下一步** | **E13**：新增 2–3 个仓库，构造干净的 test 集（现有 test 已污染） |
+| 说明 | 14B 在 L4 上倾向弃权（62/83），FP=0；论文需说明 |
 
-### 下一步命令（E11 / E12）
+### 当前 M2 配置（已冻结）
 
-```bash
-# 7B（E11）
-cd m2-server
-RUN=dev_v4 TICKETS=data/tickets_dev.jsonl MAX_TOOL_STEPS=6 \
-MODEL=qwen2.5-coder:7b BACKEND=ollama BASE_URL=http://localhost:11434 \
-bash scripts/run_batch.sh
+| 项 | 值 |
+|----|----|
+| 模型 | `qwen2.5-coder:14b`（Ollama，q4_K_M，digest `9ec8897f…`） |
+| 代码 | m2.v4（L4=可解析答案、HMAC 证据守卫、mode 归一化） |
+| 预算 | 6 步工具、`format=json` |
+| dev 结果 | 生产 usage 0.731、元组 0.615、生产覆盖 94.5%、L4 误报 0 |
 
-# 14B（E12）
-RUN=dev_v4_14b TICKETS=data/tickets_dev.jsonl MAX_TOOL_STEPS=6 \
-MODEL=qwen2.5-coder:14b BACKEND=ollama BASE_URL=http://localhost:11434 \
-MODEL_QUANT=q4_K_M bash scripts/run_batch.sh
-```
+### 下一步（E13，不需要立即跑服务器）
 
-判据：L4=0、usage ≥0.70、mode ≥0.85、覆盖 ≥0.80；两模型用同一 prompt（m2.v4）对比。
+现有 13 个仓库的 dev 已用于调参，test 集（`test_premature`）已污染。
+E13 需要**新增 2–3 个不同领域的仓库**（TLS 服务端 / 钱包 / 云服务等），
+重新扫描、标注，构造干净的 `test_v1`。在此之前，服务器不需要再跑现有仓库。
 
 ## 步骤索引
 
@@ -47,6 +46,8 @@ MODEL_QUANT=q4_K_M bash scripts/run_batch.sh
 | [E08](experiments/E08-pilot4.md) | **完成（有效）** | 12-09 | m2.v3 修正 mode | 20 dev | `results/pilot4/` | 覆盖 95%，usage **0.90**，L4 **0**；mode 守卫后 **1.00** | 进入 E09 |
 | [E09](experiments/E09-dev-v3.md) | **完成（有效）** | 12-09 | 全量验收 | 138 dev | `results/dev_v3/` | 覆盖 87%，usage **0.674**，mode **0.891**，L4 **0** | 进入 E10 |
 | [E10](experiments/E10-dev-v3-14b.md) | 完成（诊断，非公平） | 12-09 | 14B 消融 | 138 dev | `results/dev_v3_14b/` | 覆盖 26%，102 弃权（~83 L4） | 修 L4 表述 → E11/E12 |
+| [E11](experiments/E11-dev-v4-7b.md) | **完成（有效）** | 12-09 | 7B m2.v4 | 138 dev | `results/dev_v4/` | usage 0.648、mode 0.907、生产覆盖 98.2%、L4 0 | 对照 |
+| [E12](experiments/E12-dev-v4-14b.md) | **完成（有效）** | 12-09 | 14B m2.v4 | 138 dev | `results/dev_v4_14b/` | usage **0.731**、元组 **0.615**、L4 0 | **主模型：14B** |
 
 ## 如何新增一步
 

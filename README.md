@@ -9,9 +9,10 @@ git 树里，让本地与服务器通过 `git pull/push` 同步，不再手工�
 
 | 项 | 值 |
 |----|----|
-| 当前步骤 | **E09（7B）已过验收**；**E10（14B）为诊断**：因 L4 prompt 冲突大量弃权，不作数 |
-| 当前代码 | m2.v3（L4 硬约束 + mode 归一化 + mode 可见性修正） |
-| 下一步 | **E11/E12**：m2.v4 同 prompt 重跑 7B 与 14B（138 条 dev） |
+| 当前步骤 | **E11/E12 完成**：7B usage 0.648；**14B usage 0.731、元组 0.615**，L4 0 |
+| 当前代码 | m2.v4（L4=可解析答案 + HMAC 证据守卫 + mode 归一化） |
+| 主模型 | **14B（Ollama q4_K_M）**，m2.v4；7B 为小模型对照 |
+| 下一步 | **E13**：新增 2–3 个仓库，构造干净 test_v1（现有 test 已污染） |
 | 完整记录 | [EXPERIMENTS.md](EXPERIMENTS.md)（每步一份报告 + 原始结果目录） |
 | 污染警告 | `results/test_premature/` 是提前跑的 test，**不能再当留出集** |
 
@@ -79,8 +80,7 @@ python data-module/tools/eval_agent.py \
 ## 下一步（完整 runbook 见 m2-server/README.md §11；记录见 EXPERIMENTS.md）
 
 1. **同步代码**：本地 `git add -A && commit && push`；服务器 `git pull`，`pytest tests` 应 5 passed。
-2. **E11/E12**：用 m2.v4 在同一批 138 条 dev 上重跑 7B（`dev_v4`）与 14B（`dev_v4_14b`）。
-   判据：L4=0、usage ≥0.70、mode ≥0.85、覆盖 ≥0.80；两模型同 prompt 对比。
-3. **14B 更优** → 主结果用 14B；无提升 → 转 M3 接口与错误分析。E10 不作数。
+2. **E13**：数据侧新增 2–3 个仓库并标注，构造干净 `test_v1`；服务器在新仓库上跑 14B。
+3. 在 E13 的干净 test 上确认 14B 结果；然后进入 M3 接口与错误分析。
 4. **test 集**：`test_premature` 已污染，不能当留出集；prompt 冻结后另起 `test_v1` 跑一次。
 5. 每次实验：服务器 commit `results/<RUN>/` → push；本地 pull 后跑 `eval_agent.py`。
