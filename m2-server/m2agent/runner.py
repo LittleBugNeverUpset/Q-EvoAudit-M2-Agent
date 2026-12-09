@@ -1,0 +1,399 @@
+"""M2 runner: one ticket -> model <-> tools -> JSON -> Evidence Verifier -> Trace.
+
+The runner is model-agnostic. `DummyModel` is provided for wiring tests and for
+smoke-running the harness without a GPU; a real local SLM only needs to
+implement `generate(messages) -> str`.
+
+Protocol (single JSON object per model turn):
+
+  tool call:  {"action": "tool", "tool": "<name>", "args": {...}}
+  final:      {"action": "final", "primitive": ..., "mode": ..., "curve": ...,
+               "key_size": ..., "usage": ..., "confidence": ...,
+               "evidence_file_line": "path:line", "evidence_quote": "exact text"}
+  abstain:    {"action": "final", "resolution": "Abstain",
+               "abstain_reason": "..."}
+
+Any Resolved output must pass the deterministic Evidence Verifier; otherwise the
+runner retries once and then records `resolution=Failed_Evidence`.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional, Protocol
+
+from .schemas import (
+    CostInfo,
+    EvidenceStatus,
+    ModelInfo,
+    Outcome,
+    Resolution,
+    ToolName,
+    Trace,
+    TraceOutput,
+    TraceStep,
+    VerifierCheck,
+    VerifierResult,
+)
+from .schemas.enums import Primitive, UsageContext
+from .evidence_verifier import VERIFIER_VERSION, verify_trace_output
+from .tools import BudgetExceeded, ToolError, Toolbox
+
+MAX_TURNS = 12
+
+SYSTEM_PROMPT = """You are a cryptography-migration auditor. You inspect a pinned repository and
+decide, for ONE candidate call site, what cryptographic primitive is used, with which mode/curve
+and key size, and for what purpose. You must ground every conclusion in source evidence.
+
+Rules:
+- Use the read-only tools to inspect code, find definitions, call sites, and config values.
+- Never guess from names, file paths, or repository reputation. If you cannot see it, abstain.
+- A Resolved answer MUST include `evidence_file_line` ("path:line") and `evidence_quote`
+  copied verbatim from that line. A deterministic verifier will check it.
+- Reply with a single JSON object and nothing else. No markdown fences.
+
+Tool call format:
+{"action": "tool", "tool": "<tool_name>", "args": {...}}
+
+Final answer format:
+{"action": "final", "primitive": "AES", "mode": "GCM", "curve": null, "key_size": 256,
+ "usage": "Data_At_Rest_Encryption", "confidence": 0.0-1.0,
+ "evidence_file_line": "path:line", "evidence_quote": "..."}
+
+Abstain format:
+{"action": "final", "resolution": "Abstain", "abstain_reason": "..."}
+"""
+
+TOOL_DOCS = """Available tools (read-only, budgeted):
+- inspect_code_window(file, line, radius=25): numbered source window around a line.
+- grep_repo(pattern, glob=None, max_hits=20): regex search over source/config files.
+- trace_symbol_def(symbol, from_file=None): find definition/assignment of a symbol.
+- find_calls(symbol, max_hits=10): find call sites of a symbol.
+- lookup_config(key_pattern, max_hits=10): find a config key in yaml/json/properties/toml/env/xml.
+"""
+
+
+class Model(Protocol):
+    info: ModelInfo
+
+    def generate(self, messages: list[dict[str, str]]) -> str: ...
+
+
+class DummyModel:
+    """Scripted model for harness tests; returns canned responses in order."""
+
+    def __init__(self, responses: list[str], info: Optional[ModelInfo] = None) -> None:
+        self.responses = list(responses)
+        self.index = 0
+        self.info = info or ModelInfo(
+            name="dummy",
+            hash="sha256:dummy",
+            quant="none",
+            backend="scripted",
+            backend_version="0.1",
+        )
+
+    def generate(self, messages: list[dict[str, str]]) -> str:
+        if self.index >= len(self.responses):
+            raise RuntimeError("DummyModel ran out of scripted responses")
+        response = self.responses[self.index]
+        self.index += 1
+        return response
+
+
+def _get(ticket: Any, key: str, default: Any = None) -> Any:
+    if isinstance(ticket, dict):
+        return ticket.get(key, default)
+    return getattr(ticket, key, default)
+
+
+def _extract_json(text: str) -> Optional[dict]:
+    raw = text.strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```[a-zA-Z]*\s*", "", raw)
+        raw = re.sub(r"\s*```$", "", raw)
+    try:
+        value = json.loads(raw)
+        return value if isinstance(value, dict) else None
+    except json.JSONDecodeError:
+        pass
+    start = raw.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    in_string = False
+    escape = False
+    for i in range(start, len(raw)):
+        ch = raw[i]
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    value = json.loads(raw[start:i + 1])
+                    return value if isinstance(value, dict) else None
+                except json.JSONDecodeError:
+                    return None
+    return None
+
+
+def build_messages(ticket: Any, preview: str) -> list[dict[str, str]]:
+    candidate = _get(ticket, "candidate", {}) or {}
+    if not isinstance(candidate, dict):
+        candidate = candidate.model_dump()
+    ticket_view = {
+        "ticket_id": _get(ticket, "ticket_id"),
+        "repo_id": _get(ticket, "repo_id"),
+        "file": _get(ticket, "file"),
+        "line": _get(ticket, "line"),
+        "language": _get(ticket, "language"),
+        "candidate": candidate,
+    }
+    user = (
+        "Ticket:\n"
+        + json.dumps(ticket_view, ensure_ascii=False, indent=2)
+        + "\n\nInitial window:\n"
+        + preview
+        + "\n\n"
+        + TOOL_DOCS
+        + "\nDecide whether the candidate's primitive/mode/key size/usage can be determined. "
+        "Call a tool if needed, then emit the final JSON."
+    )
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user},
+    ]
+
+
+def _verifier_result(result) -> VerifierResult:
+    return VerifierResult(
+        status=EvidenceStatus.PASSED if result.passed else EvidenceStatus.FAILED,
+        checks=[VerifierCheck(name=c.name, passed=c.passed, detail=c.detail) for c in result.checks],
+        checked_at=datetime.now(timezone.utc),
+        verifier_version=VERIFIER_VERSION,
+    )
+
+
+def _abstain_trace(
+    *,
+    ticket: Any,
+    model: Model,
+    prompt_version: str,
+    steps: list[TraceStep],
+    reason: str,
+    run_id: str,
+    started_at: datetime,
+) -> Trace:
+    output = TraceOutput(
+        resolution=Resolution.ABSTAIN,
+        abstain_reason=reason,
+        evidence_status=EvidenceStatus.NOT_CHECKED,
+        tool_steps=len(steps),
+    )
+    verifier = VerifierResult(
+        status=EvidenceStatus.NOT_CHECKED,
+        checks=[],
+        checked_at=datetime.now(timezone.utc),
+        verifier_version=VERIFIER_VERSION,
+    )
+    return Trace(
+        run_id=run_id,
+        ticket_id=_get(ticket, "ticket_id"),
+        model=model.info,
+        prompt_version=prompt_version,
+        steps=steps,
+        output=output,
+        verifier=verifier,
+        outcome=Outcome.ABSTAIN,
+        cost=CostInfo(latency_ms=0),
+        started_at=started_at,
+        finished_at=datetime.now(timezone.utc),
+    )
+
+
+def run_ticket(
+    ticket: Any,
+    repo_root: str | Path,
+    model: Model,
+    *,
+    toolbox: Optional[Toolbox] = None,
+    max_tool_steps: int = 4,
+    prompt_version: str = "m2.v0",
+    run_id: Optional[str] = None,
+    verifier_retries: int = 1,
+    now: Optional[datetime] = None,
+) -> Trace:
+    started_at = now or datetime.now(timezone.utc)
+    wall_start = time.monotonic()
+    run_id = run_id or f"{_get(ticket, 'ticket_id')}-{uuid.uuid4().hex[:8]}"
+    box = toolbox or Toolbox(repo_root, max_calls=max_tool_steps)
+
+    file_rel = _get(ticket, "file")
+    line = int(_get(ticket, "line"))
+    preview = box.preview(file_rel, line, radius=25)
+    messages = build_messages(ticket, preview)
+    steps: list[TraceStep] = []
+    turns = 0
+
+    while turns < MAX_TURNS:
+        turns += 1
+        raw = model.generate(messages)
+        payload = _extract_json(raw)
+        if payload is None:
+            messages.append({"role": "assistant", "content": raw})
+            messages.append(
+                {"role": "user", "content": "Your reply was not valid JSON. Emit one JSON object."}
+            )
+            continue
+
+        action = payload.get("action")
+        if action == "tool":
+            if len(steps) >= max_tool_steps:
+                messages.append({"role": "assistant", "content": raw})
+                messages.append(
+                    {"role": "user", "content": "Tool budget exhausted. Emit the final JSON now."}
+                )
+                continue
+            tool_name = payload.get("tool")
+            args = payload.get("args") or {}
+            t0 = time.monotonic()
+            try:
+                observation = box.call(tool_name, args)
+            except BudgetExceeded as exc:
+                observation = f"ERROR: {exc}"
+            except ToolError as exc:
+                observation = f"ERROR: {exc}"
+            latency = int((time.monotonic() - t0) * 1000)
+            try:
+                tool_enum = ToolName(tool_name)
+            except ValueError:
+                tool_enum = ToolName.INSPECT_CODE_WINDOW
+            steps.append(
+                TraceStep(
+                    step=len(steps) + 1,
+                    tool=tool_enum,
+                    args=args,
+                    observation=observation,
+                    latency_ms=latency,
+                )
+            )
+            messages.append({"role": "assistant", "content": raw})
+            messages.append(
+                {"role": "user", "content": f"Observation from {tool_name}:\n{observation}"}
+            )
+            continue
+
+        if action == "final" or "primitive" in payload or "abstain_reason" in payload:
+            # Explicit abstain
+            if payload.get("resolution") in ("Abstain", "Failed_Evidence"):
+                return _abstain_trace(
+                    ticket=ticket, model=model, prompt_version=prompt_version, steps=steps,
+                    reason=payload.get("abstain_reason") or "model abstained",
+                    run_id=run_id, started_at=started_at,
+                )
+            if not payload.get("evidence_file_line") or not payload.get("evidence_quote"):
+                if verifier_retries > 0:
+                    verifier_retries -= 1
+                    messages.append({"role": "assistant", "content": raw})
+                    messages.append(
+                        {"role": "user", "content":
+                         "Resolved answers need evidence_file_line and evidence_quote. "
+                         "Call a tool to find the exact line, then emit final JSON."}
+                    )
+                    continue
+                return _abstain_trace(
+                    ticket=ticket, model=model, prompt_version=prompt_version, steps=steps,
+                    reason="missing evidence fields", run_id=run_id, started_at=started_at,
+                )
+
+            result = verify_trace_output(
+                repo_root,
+                {
+                    "evidence_file_line": payload.get("evidence_file_line"),
+                    "evidence_quote": payload.get("evidence_quote"),
+                },
+            )
+            if not result.passed and verifier_retries > 0:
+                verifier_retries -= 1
+                messages.append({"role": "assistant", "content": raw})
+                messages.append(
+                    {"role": "user", "content":
+                     f"Evidence verification failed: {result.reason}. "
+                     "Re-read the cited line and emit final JSON with a quote that appears there."}
+                )
+                continue
+
+            try:
+                output = TraceOutput(
+                    primitive=payload.get("primitive"),
+                    mode=payload.get("mode"),
+                    curve=payload.get("curve"),
+                    key_size=payload.get("key_size"),
+                    usage=payload.get("usage"),
+                    resolution=Resolution.RESOLVED if result.passed else Resolution.FAILED_EVIDENCE,
+                    evidence_file_line=payload.get("evidence_file_line"),
+                    evidence_quote=payload.get("evidence_quote"),
+                    evidence_status=EvidenceStatus.PASSED if result.passed else EvidenceStatus.FAILED,
+                    abstain_reason=None if result.passed else f"evidence verification failed: {result.reason}",
+                    tool_steps=len(steps),
+                    confidence=payload.get("confidence"),
+                )
+            except Exception as exc:  # schema / enum error -> one repair attempt
+                if verifier_retries > 0:
+                    verifier_retries -= 1
+                    messages.append({"role": "assistant", "content": raw})
+                    messages.append(
+                        {"role": "user", "content": f"Output schema error: {exc}. Emit a valid JSON object."}
+                    )
+                    continue
+                return _abstain_trace(
+                    ticket=ticket, model=model, prompt_version=prompt_version, steps=steps,
+                    reason=f"output schema error: {exc}", run_id=run_id, started_at=started_at,
+                )
+
+            return Trace(
+                run_id=run_id,
+                ticket_id=_get(ticket, "ticket_id"),
+                model=model.info,
+                prompt_version=prompt_version,
+                steps=steps,
+                output=output,
+                verifier=_verifier_result(result),
+                outcome=Outcome.SUCCESS if result.passed else Outcome.FAIL,
+                cost=CostInfo(latency_ms=int((time.monotonic() - wall_start) * 1000)),
+                started_at=started_at,
+                finished_at=datetime.now(timezone.utc),
+            )
+
+        messages.append({"role": "assistant", "content": raw})
+        messages.append(
+            {"role": "user", "content": "Unknown action. Use action=tool or action=final."}
+        )
+
+    return _abstain_trace(
+        ticket=ticket, model=model, prompt_version=prompt_version, steps=steps,
+        reason="turn budget exhausted", run_id=run_id, started_at=started_at,
+    )
+
+
+def save_trace(trace: Trace, path: str | Path) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(trace.model_dump(mode="json"), ensure_ascii=False) + "\n")
