@@ -12,7 +12,8 @@ git 树里，让本地与服务器通过 `git pull/push` 同步，不再手工�
 | 当前步骤 | **E11/E12 完成**：7B usage 0.648；**14B usage 0.731、元组 0.615**，L4 0 |
 | 当前代码 | m2.v4（L4=可解析答案 + HMAC 证据守卫 + mode 归一化） |
 | 主模型 | **14B（Ollama q4_K_M）**，m2.v4；7B 为小模型对照 |
-| 下一步 | **E14**：用 14B 跑 test_v1（60 条，已仲裁） |
+| 留出结果 | **E14 test_v1**：生产 usage **0.524**、primitive 0.857、mode 0.929、L4 0 |
+| 下一步 | **E15**：M3 最小引擎（矩阵判定 + 替换建议 + 报告） |
 | 完整记录 | [EXPERIMENTS.md](EXPERIMENTS.md)（每步一份报告 + 原始结果目录） |
 | 污染警告 | `results/test_premature/` 是提前跑的 test，**不能再当留出集** |
 
