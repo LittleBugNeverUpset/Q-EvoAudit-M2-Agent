@@ -505,6 +505,7 @@ def run_ticket(
                     "usage": getattr(output.usage, "value", output.usage),
                     "resolution": getattr(output.resolution, "value", output.resolution),
                     "tool_steps": output.tool_steps,
+                    "evidence_quote": output.evidence_quote,
                 }}, "ticket": ticket_dict}
                 policy = first_matching_policy(policies, sample, cards_by_id(cards or []))
                 if policy is not None:

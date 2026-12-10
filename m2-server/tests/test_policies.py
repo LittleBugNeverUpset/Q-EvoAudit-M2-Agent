@@ -110,3 +110,23 @@ def test_p2_uses_card_applicability():
     policy = _policy(trigger="zero_step_card_applicable")
     policy["content"]["card_artifact_id"] = card["artifact_id"]
     assert policy_applies(policy, sample, cards)[0] is True
+
+
+def test_run_ticket_enforces_evidence_condition(tmp_path):
+    (tmp_path / "x.py").write_text('return new SecretKeySpec(key, "AES")\n', encoding="utf-8")
+    policy = _policy(trigger="zero_step_conditions")
+    policy["content"]["conditions"] = [{
+        "primitive": "AES",
+        "key_size": "null",
+        "evidence_clues_any": ["new secretkeyspec"],
+    }]
+    final = json.dumps({
+        "action": "final", "primitive": "AES", "mode": None, "curve": None,
+        "key_size": None, "usage": "Data_At_Rest_Encryption", "confidence": 0.5,
+        "evidence_file_line": "x.py:1",
+        "evidence_quote": 'return new SecretKeySpec(key, "AES")',
+    })
+    trace = run_ticket(_ticket(), tmp_path, DummyModel([final]),
+                       policies=[policy], run_id="policy-evidence")
+    assert trace.outcome.value == "abstain"
+    assert trace.output.abstain_reason.startswith("policy_guard:")
