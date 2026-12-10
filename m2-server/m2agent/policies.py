@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from .cards import card_applies, is_l4
+from .cards import _sample_context, card_applies, is_l4
 
 
 def load_library(path: str | Path | None) -> list[dict[str, Any]]:
@@ -48,6 +48,27 @@ def _unknown_unknown(sample: dict[str, Any]) -> bool:
     return out.get("primitive") == "UNKNOWN" and out.get("usage") == "Unknown"
 
 
+def _condition_matches(condition: dict[str, Any], out: dict[str, Any], text: str) -> bool:
+    primitive = condition.get("primitive")
+    if primitive and out.get("primitive") != primitive:
+        return False
+    usage = condition.get("usage")
+    if usage and out.get("usage") != usage:
+        return False
+    key_size = condition.get("key_size")
+    if key_size == "null" and out.get("key_size") is not None:
+        return False
+    if key_size == "non_null" and out.get("key_size") is None:
+        return False
+    any_clues = [str(c).lower() for c in condition.get("context_clues_any") or []]
+    if any_clues and not any(c and c in text for c in any_clues):
+        return False
+    all_clues = [str(c).lower() for c in condition.get("context_clues_all") or []]
+    if all_clues and not all(c and c in text for c in all_clues):
+        return False
+    return True
+
+
 def policy_applies(
     policy: dict[str, Any],
     sample: dict[str, Any],
@@ -68,6 +89,14 @@ def policy_applies(
     trigger = content.get("trigger")
     if trigger == "zero_step_unknown_unknown":
         return (True, "applies") if _unknown_unknown(sample) else (False, "not_unknown_unknown")
+
+    if trigger == "zero_step_conditions":
+        text = _sample_context(sample)
+        out = _output(sample)
+        for condition in content.get("conditions") or []:
+            if _condition_matches(condition, out, text):
+                return True, "applies"
+        return False, "no_condition"
 
     card_id = content.get("card_artifact_id")
     card = (cards or {}).get(card_id) if card_id else None
