@@ -1,8 +1,10 @@
 # E17 — W3：策略资产 + 确定性 Guard
 
-> **日期**：2026-12-10（D1 实现；结果待回传）
+> **日期**：2026-12-10（D1 完成；heldout 待跑）
 > **问题**：把 W2 失败的 prompt-only 卡改成**确定性策略**后，能否在
 > repo-disjoint 的 W3-heldout 上降低过度解析，同时不把覆盖率打穿？
+> **D1 结果**：P1/P2/P3 在 W3-dev 上无效；重合成的 P4
+> `policy_zero_step_w3_key_material` 通过准入（fixed 7、false 0、net 7、覆盖 84.1%）。
 > **红线**：不使用 test_v1；不使用 python-jose / jjwt；W3-heldout 只在策略冻结后跑一次。
 
 ---
@@ -93,6 +95,31 @@ git commit -m "w3: admit policy" && git push
 > 记录 H0 并分析为什么（这是有效的负结果）。
 
 ---
+
+## 3.1 D1 结果（已回传）
+
+`results/m4_w3_r0_dev/`：109 条，生产 69、L4 40，14B，66/66 零工具步。
+
+| 指标 | 值 |
+|------|----|
+| 生产覆盖 | 94.2% |
+| usage（全部生产） | 0.6232 |
+| 过度解析 | 10 |
+| 欠解析 | 3 |
+| 平衡充分性 | 0.565 |
+| L4 FP | 0/40 |
+
+策略准入：
+
+| policy | fixed | false | net | coverage | balanced | 结论 |
+|--------|------:|------:|----:|---------:|---------:|------|
+| P2 card | 1 | 0 | 1 | 92.8% | 0.565 | rejected |
+| **P4 w3_key_material** | **7** | **0** | **7** | **84.1%** | **0.8378** | **passed** |
+
+P4 的三个条件：ECDSA+AuthSig+KeyBuilder；AES+At_Rest+key_size+KeyBuilder；
+AES+key_size null+evidence 含 `new secretkeyspec`/`cipher_type`。
+策略哈希 `2209c745…a91338`。详见
+[w3-dev-results.md](../../docs/analysis/w3-dev-results.md)。
 
 ## 4. D2：W3-heldout（策略冻结后只跑一次）
 

@@ -48,7 +48,8 @@ def _unknown_unknown(sample: dict[str, Any]) -> bool:
     return out.get("primitive") == "UNKNOWN" and out.get("usage") == "Unknown"
 
 
-def _condition_matches(condition: dict[str, Any], out: dict[str, Any], text: str) -> bool:
+def _condition_matches(condition: dict[str, Any], out: dict[str, Any], text: str,
+                       evidence: str = "") -> bool:
     primitive = condition.get("primitive")
     if primitive and out.get("primitive") != primitive:
         return False
@@ -65,6 +66,13 @@ def _condition_matches(condition: dict[str, Any], out: dict[str, Any], text: str
         return False
     all_clues = [str(c).lower() for c in condition.get("context_clues_all") or []]
     if all_clues and not all(c and c in text for c in all_clues):
+        return False
+    evidence = (evidence or "").lower()
+    evidence_any = [str(c).lower() for c in condition.get("evidence_clues_any") or []]
+    if evidence_any and not any(c and c in evidence for c in evidence_any):
+        return False
+    evidence_all = [str(c).lower() for c in condition.get("evidence_clues_all") or []]
+    if evidence_all and not all(c and c in evidence for c in evidence_all):
         return False
     return True
 
@@ -93,8 +101,9 @@ def policy_applies(
     if trigger == "zero_step_conditions":
         text = _sample_context(sample)
         out = _output(sample)
+        evidence = str(out.get("evidence_quote") or "")
         for condition in content.get("conditions") or []:
-            if _condition_matches(condition, out, text):
+            if _condition_matches(condition, out, text, evidence):
                 return True, "applies"
         return False, "no_condition"
 
