@@ -26,6 +26,7 @@ from pathlib import Path
 
 from .cards import load_library
 from .models import ModelError, OllamaModel, OpenAICompatModel
+from .policies import load_library as load_policies
 from .runner import PROMPT_VERSION, run_ticket, save_trace
 
 
@@ -84,6 +85,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--playbooks", default="data/playbooks.jsonl",
                     help="playbook Artifact JSONL (default: data/playbooks.jsonl)")
     ap.add_argument("--no-cards", action="store_true", help="disable cards/playbooks (R0 behavior)")
+    ap.add_argument("--policies", default="data/policies.jsonl",
+                    help="policy Artifact JSONL (default: data/policies.jsonl)")
+    ap.add_argument("--no-policy", action="store_true", help="disable deterministic policy guard")
     ap.add_argument("--limit", type=int, default=0, help="run only the first N tickets")
     args = ap.parse_args(argv)
 
@@ -95,6 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     repo_root = Path(args.repo_root)
     cards = [] if args.no_cards else load_library(args.cards)
     playbooks = [] if args.no_cards else load_library(args.playbooks)
+    policies = [] if args.no_policy else load_policies(args.policies)
     counts: Counter = Counter()
     errors: list[dict] = []
     started = time.monotonic()
@@ -115,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
                 prompt_version=args.prompt_version,
                 cards=cards,
                 playbooks=playbooks,
+                policies=policies,
             )
         except (ModelError, RuntimeError, OSError) as exc:
             counts["error"] += 1
@@ -139,6 +145,7 @@ def main(argv: list[str] | None = None) -> int:
         "prompt_version": args.prompt_version,
         "cards_loaded": len([c for c in cards if c.get("status") == "passed"]),
         "playbooks_loaded": len([p for p in playbooks if p.get("status") == "passed"]),
+        "policies_loaded": len([p for p in policies if p.get("status") == "passed"]),
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0 if not errors else 1

@@ -69,7 +69,7 @@ def test_prompt_injects_cards_but_not_for_l4():
 def test_prompt_without_cards_is_unchanged_shape():
     messages = build_messages(_ticket(), "x = 1")
     assert "Experience cards" not in messages[1]["content"]
-    assert PROMPT_VERSION == "m2.v5"
+    assert PROMPT_VERSION == "m2.v6"
 
 
 def test_render_card_contains_warning():
@@ -123,4 +123,4 @@ def test_run_ticket_with_cards_end_to_end(tmp_path):
                        run_id="card-e2e")
     assert trace.outcome.value == "success"
     assert trace.output.usage.value == "Authentication_Signature"
-    assert trace.prompt_version == "m2.v5"
+    assert trace.prompt_version == "m2.v6"

@@ -191,6 +191,27 @@ python data-module/tools/m4_round_compare.py \
 经验卡/Playbook 资产由主工作区生成并 Gate v2 通过后复制到 `data/`；
 只使用 `status="passed"` 的资产。`--no-cards` 可关闭注入（R0 prompt 行为）。
 
+## 5.3 W3：策略 + 确定性 guard
+
+W3 不再改 prompt，而是在模型输出后执行 `data/policies.jsonl` 中 `status=passed`
+的策略（零工具步 + 条件成立 → `Abstain`）。prompt 版本为 `m2.v6`，B0/B1 完全相同。
+
+```bash
+# 1) W3-dev 基线（无卡、无策略）
+VARIANT=w3_r0_dev bash scripts/run_rsi_w3.sh
+
+# 2) 主工作区 policy_synth + w3_gate 后，把 policies.jsonl 同步回来
+
+# 3) W3-heldout（策略冻结后只跑一次）
+VARIANT=w3_r0_held     bash scripts/run_rsi_w3.sh
+VARIANT=w3_r1_held     bash scripts/run_rsi_w3.sh
+VARIANT=w3_prompt_card bash scripts/run_rsi_w3.sh   # W2 失败复现
+```
+
+`w3_r1_held` 会检查 `policies.jsonl` 中至少有一个 `passed`，否则拒绝运行。
+`--no-policy` 可关闭 guard（B0）。完整流程见
+[E17](../experiments/E17-w3-policy.md)。
+
 ## 6. Trace 输出
 
 ```json

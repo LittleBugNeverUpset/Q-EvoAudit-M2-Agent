@@ -44,11 +44,12 @@ from .schemas.enums import Primitive, UsageContext
 from .evidence_verifier import VERIFIER_VERSION, verify_trace_output
 from .tools import BudgetExceeded, ToolError, Toolbox
 from .cards import is_l4, render_cards, render_playbook, select_cards, select_playbook
+from .policies import cards_by_id, first_matching_policy
 
 MAX_TURNS = 12
 
 # Bump whenever SYSTEM_PROMPT changes; traces record this value.
-PROMPT_VERSION = "m2.v5"
+PROMPT_VERSION = "m2.v6"
 
 SYSTEM_PROMPT = """You are a cryptography-migration auditor. You inspect a pinned repository and
 decide, for ONE candidate call site, what cryptographic primitive is used, with which mode/curve
@@ -344,6 +345,7 @@ def run_ticket(
     now: Optional[datetime] = None,
     cards: Optional[list[dict[str, Any]]] = None,
     playbooks: Optional[list[dict[str, Any]]] = None,
+    policies: Optional[list[dict[str, Any]]] = None,
 ) -> Trace:
     started_at = now or datetime.now(timezone.utc)
     wall_start = time.monotonic()
@@ -491,6 +493,46 @@ def run_ticket(
                     ticket=ticket, model=model, prompt_version=prompt_version, steps=steps,
                     reason=f"output schema error: {exc}", run_id=run_id, started_at=started_at,
                 )
+
+            # W3: deterministic policy guard (never reads labels).
+            if result.passed and policies:
+                ticket_dict = ticket if isinstance(ticket, dict) else ticket.model_dump()
+                sample = {"trace": {"output": {
+                    "primitive": getattr(output.primitive, "value", output.primitive),
+                    "mode": getattr(output.mode, "value", output.mode),
+                    "curve": getattr(output.curve, "value", output.curve),
+                    "key_size": output.key_size,
+                    "usage": getattr(output.usage, "value", output.usage),
+                    "resolution": getattr(output.resolution, "value", output.resolution),
+                    "tool_steps": output.tool_steps,
+                }}, "ticket": ticket_dict}
+                policy = first_matching_policy(policies, sample, cards_by_id(cards or []))
+                if policy is not None:
+                    guard_output = TraceOutput(
+                        resolution=Resolution.ABSTAIN,
+                        abstain_reason=f"policy_guard:{policy['artifact_id']}",
+                        evidence_status=EvidenceStatus.NOT_CHECKED,
+                        tool_steps=len(steps),
+                    )
+                    guard_verifier = VerifierResult(
+                        status=EvidenceStatus.NOT_CHECKED,
+                        checks=[],
+                        checked_at=datetime.now(timezone.utc),
+                        verifier_version=VERIFIER_VERSION,
+                    )
+                    return Trace(
+                        run_id=run_id,
+                        ticket_id=_get(ticket, "ticket_id"),
+                        model=model.info,
+                        prompt_version=prompt_version,
+                        steps=steps,
+                        output=guard_output,
+                        verifier=guard_verifier,
+                        outcome=Outcome.ABSTAIN,
+                        cost=CostInfo(latency_ms=int((time.monotonic() - wall_start) * 1000)),
+                        started_at=started_at,
+                        finished_at=datetime.now(timezone.utc),
+                    )
 
             return Trace(
                 run_id=run_id,

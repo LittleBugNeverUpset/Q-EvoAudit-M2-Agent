@@ -7,8 +7,8 @@
 
 | 项 | 值 |
 |----|----|
-| 阶段 | M4 · W2（RSI Round 1：经验卡 + Playbook） |
-| 当前代码 | R0 基线 `m2.v4`；R1 `m2.v5` + 3 卡 + 2 Playbook（Gate v2 全通过） |
+| 阶段 | M4 · W3（策略 + 确定性 guard） |
+| 当前代码 | W2 基线 `m2.v5`；W3 `m2.v6`（policy schema/runtime/guard，prompt 不变） |
 | 最新结果（7B） | **E11 dev_v4**：生产 usage 0.648、mode 0.907、生产覆盖 98.2%、L4 0 |
 | 最新结果（14B） | **E12 dev_v4_14b**：生产 usage **0.731**、元组 **0.615**、生产覆盖 94.5%、L4 0 |
 | 主模型 | **14B（Ollama q4_K_M）**；7B 作小模型对照 |
@@ -16,7 +16,7 @@
 | 污染警告 | `test_premature` 已提前跑过 test 集，**不能再当留出集** |
 | 最新结果（留出） | **E14 test_v1**：生产 usage **0.524**、primitive 0.857、mode 0.929、L4 0；跨领域差距明显 |
 | 最新结果（RSI-heldout） | **E16 R1 否定**：R1_all usage 0.619、过度解析 **29**、充分性 **0.310**；工具步数 0；三组均未过线 |
-| **下一步** | v2：策略卡 + 确定性 guard；**新的** RSI-heldout（本轮 heldout 已用于诊断） |
+| **下一步** | **E17 W3**：跑 `w3_r0_dev` → 本地 policy_synth/w3_gate → heldout 三组 |
 | 说明 | 14B 在 L4 上倾向弃权（62/83），FP=0；论文需说明 |
 
 ### 当前 M2 配置（已冻结）
@@ -74,6 +74,7 @@ dev action 0.873/0.909、test_v1 0.667）。M3 不需要服务器运行，因此
 | [E13](experiments/E13-test-v1-labels.md) | **完成** | 12-09 | 干净 test_v1 标注 | 60 条 | — | usage κ=0.851、effort 加权 κ=0.977；共识 60 条 | 进入 E14 |
 | [E14](experiments/E14-test-v1-14b.md) | **完成（留出）** | 12-09 | 14B 干净评测 | 60 test | `results/test_v1/` | 生产 usage **0.524**、覆盖 100%、L4 0 | M2 冻结；进入 M3 |
 | [E16](experiments/E16-m4-rsi-round1.md) | **完成（否定）** | 12-09/10 | RSI 卡/Playbook 是否改善 heldout | 66 heldout | `results/m4_r0_heldout/`、`m4_r0_v5/`、`m4_r1_card/`、`m4_r1_all/` | R1_all usage 0.619、过度解析 **29**、充分性 0.310、步数 0；三组未过线 | 转 v2 guard + 新 heldout |
+| [E17](experiments/E17-w3-policy.md) | **D1 实现完成** | 12-10 | 确定性策略能否修过度解析 | W3 109 dev / 53 heldout | `results/m4_w3_*`（待） | schema/policy/guard/gate/split 已就绪；待服务器跑 `w3_r0_dev` | 跑 R0-dev → 准入 → heldout |
 
 ## 如何新增一步
 
