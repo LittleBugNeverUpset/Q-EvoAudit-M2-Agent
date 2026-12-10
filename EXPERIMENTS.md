@@ -15,8 +15,8 @@
 | 中间版本（非最终） | E06 dev_v2、E07 test_premature |
 | 污染警告 | `test_premature` 已提前跑过 test 集，**不能再当留出集** |
 | 最新结果（留出） | **E14 test_v1**：生产 usage **0.524**、primitive 0.857、mode 0.929、L4 0；跨领域差距明显 |
-| 最新结果（RSI-heldout） | **E16 R0**：覆盖 92.9%、usage（全部生产）0.619、过度解析 **26**、充分性判定 **0.381** |
-| **下一步** | **E16 R1**：在服务器跑 `scripts/run_rsi_r1.sh`，回传后对比 R0/R1 |
+| 最新结果（RSI-heldout） | **E16 R1 否定**：R1_all usage 0.619、过度解析 **29**、充分性 **0.310**；工具步数 0；三组均未过线 |
+| **下一步** | v2：策略卡 + 确定性 guard；**新的** RSI-heldout（本轮 heldout 已用于诊断） |
 | 说明 | 14B 在 L4 上倾向弃权（62/83），FP=0；论文需说明 |
 
 ### 当前 M2 配置（已冻结）
@@ -47,9 +47,13 @@ dev action 0.873/0.909、test_v1 0.667）。M3 不需要服务器运行，因此
   0.619、过度解析 26、充分性判定 0.381、工具步数均值 0。
 - Gate v2：3 卡 + 2 Playbook 全部通过（seed ΔFP=0；held-out 只报告；TLS 卡在 1 条
   “注释提到 TLS”的压力样本上触发，已知边界）。
-- R1：**待服务器**跑 `VARIANT=r1_all ... bash scripts/run_rsi_r1.sh`；回传后
-  `m4_round_compare.py` 生成 R0/R1 报告。
-- 详见 [E16](experiments/E16-m4-rsi-round1.md)。
+- R1（已跑，三种消融）：R1_all 覆盖 100%、usage（全部生产）0.619、过度解析 **29**、
+  充分性 **0.310**、工具步数 **0**；R1_card 与 R1_all 相同；R0_v5 usage 0.667。
+  **未通过任何通过线**。
+- 失败模式：卡注入 41/42，但模型用 `Resolved UNKNOWN/Unknown` 代替 `Abstain`；
+  TLS/SSH 卡与 Playbook 在 heldout 选择 0 次。
+- 详见 [E16](experiments/E16-m4-rsi-round1.md)、
+  [R1 分析](../../docs/analysis/m4-w2-r1-results.md)。
 
 ## 步骤索引
 
@@ -69,7 +73,7 @@ dev action 0.873/0.909、test_v1 0.667）。M3 不需要服务器运行，因此
 | [E12](experiments/E12-dev-v4-14b.md) | **完成（有效）** | 12-09 | 14B m2.v4 | 138 dev | `results/dev_v4_14b/` | usage **0.731**、元组 **0.615**、L4 0 | **主模型：14B** |
 | [E13](experiments/E13-test-v1-labels.md) | **完成** | 12-09 | 干净 test_v1 标注 | 60 条 | — | usage κ=0.851、effort 加权 κ=0.977；共识 60 条 | 进入 E14 |
 | [E14](experiments/E14-test-v1-14b.md) | **完成（留出）** | 12-09 | 14B 干净评测 | 60 test | `results/test_v1/` | 生产 usage **0.524**、覆盖 100%、L4 0 | M2 冻结；进入 M3 |
-| [E16](experiments/E16-m4-rsi-round1.md) | **R1 待运行** | 12-09 | RSI 卡/Playbook 是否改善 heldout | 66 heldout | `results/m4_r0_heldout/`、`results/m4_r1_all/`（待） | R0 过度解析 **26**、充分性判定 **0.381**；Gate v2 5/5 通过 | 服务器跑 R1 后对比 |
+| [E16](experiments/E16-m4-rsi-round1.md) | **完成（否定）** | 12-09/10 | RSI 卡/Playbook 是否改善 heldout | 66 heldout | `results/m4_r0_heldout/`、`m4_r0_v5/`、`m4_r1_card/`、`m4_r1_all/` | R1_all usage 0.619、过度解析 **29**、充分性 0.310、步数 0；三组未过线 | 转 v2 guard + 新 heldout |
 
 ## 如何新增一步
 
