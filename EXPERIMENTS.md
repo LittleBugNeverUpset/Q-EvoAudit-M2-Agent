@@ -16,7 +16,7 @@
 | 污染警告 | `test_premature` 已提前跑过 test 集，**不能再当留出集** |
 | 最新结果（留出） | **E14 test_v1**：生产 usage **0.524**、primitive 0.857、mode 0.929、L4 0；跨领域差距明显 |
 | 最新结果（RSI-heldout） | **E16 R1 否定**：R1_all usage 0.619、过度解析 **29**、充分性 **0.310**；工具步数 0；三组均未过线 |
-| **下一步** | **决定**：W4（多领域 dev + leave-one-repo-out）或停止 RSI 线；见 [w3-results](../../docs/analysis/w3-results.md) |
+| **下一步** | **决定**：W4（多领域 dev + leave-one-repo-out）或停止 RSI 线；见 [w3-results](../docs/analysis/w3-results.md) |
 | 说明 | 14B 在 L4 上倾向弃权（62/83），FP=0；论文需说明 |
 
 ### 当前 M2 配置（已冻结）
