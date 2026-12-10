@@ -53,7 +53,7 @@ dev action 0.873/0.909、test_v1 0.667）。M3 不需要服务器运行，因此
 - 失败模式：卡注入 41/42，但模型用 `Resolved UNKNOWN/Unknown` 代替 `Abstain`；
   TLS/SSH 卡与 Playbook 在 heldout 选择 0 次。
 - 详见 [E16](experiments/E16-m4-rsi-round1.md)、
-  [R1 分析](../../docs/analysis/m4-w2-r1-results.md)。
+  [R1 分析](../docs/analysis/m4-w2-r1-results.md)。
 
 ## 步骤索引
 

@@ -42,10 +42,10 @@
 | 生产覆盖（Resolved+Verified） | 39/42 = **92.9%** |
 | usage（覆盖生产） | 0.667 |
 | usage（全部生产，弃权算错） | **0.619** |
-| 元组（全部生产） | 0.452 |
+| 元组（全部生产） | 0.500 |
 | **充分性判定准确率** | **0.381** |
 | 过度解析（Insufficient→Resolved） | **26**（占 Insufficient 89.7%） |
-| 欠解析（Complete→Abstain/Fail） | 3 |
+| 欠解析（Complete→Abstain/Fail） | 0 |
 | L4 假阳性 | 0/24 |
 | 工具步数均值 | 0.0 |
 
