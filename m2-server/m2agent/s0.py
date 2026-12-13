@@ -911,10 +911,9 @@ def run_s0(
                 "Test_Vector", "test_rule", "l4_test_rule", ["ev_0"], 1.0,
                 "L4/test code forces Test_Vector")
         else:
-            fact["usage"] = None
-            usage_resolution = UsageResolution(
-                None, "pending", "pending", [], 0.0,
-                "usage resolver pending (D5.5.2)")
+            usage_resolution = resolve_usage(
+                ticket, fact, usage_candidates, evidence, map_context)
+            fact["usage"] = usage_resolution.value or "Unknown"
         gaps = []
         seen_gap_fields: set[str] = set()
         for gap in model_gaps + validation_gaps + plan_required_gaps(fact, ticket):

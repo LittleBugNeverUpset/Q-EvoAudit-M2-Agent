@@ -63,7 +63,9 @@ def test_s0_accepts_after_gap_closure(tmp_path):
     repo = _repo(tmp_path)
     result = run_s0(_ticket(), repo, DummyModel([_resp1(), _resp2()]))
     assert result.status == "accepted"
-    assert result.fact["usage"] is None  # v7: usage is resolved separately
+    assert result.fact["usage"] == "Unknown"
+    assert result.usage_resolution is not None
+    assert result.usage_resolution.method == "unknown"
     assert result.usage_candidates[0].usage == "Data_At_Rest_Encryption"
     assert result.rounds == 2
     assert result.tool_calls == 1
@@ -146,7 +148,7 @@ def test_s0_ignores_invalid_usage_candidate(tmp_path):
     })
     result = run_s0(_ticket(), repo, DummyModel([bad]))
     assert result.status == "accepted"
-    assert result.fact["usage"] is None
+    assert result.fact["usage"] == "Unknown"
     assert result.usage_candidates == []
 
 
@@ -249,7 +251,7 @@ def test_legacy_usage_is_candidate_not_fact(tmp_path):
     })
     result = run_s0(_ticket(), repo, DummyModel([response]))
     assert result.status == "accepted"
-    assert result.fact["usage"] is None
+    assert result.fact["usage"] == "Unknown"
     assert result.usage_candidates[0].usage == "Data_At_Rest_Encryption"
     assert result.usage_candidates[0].legacy is True
 
@@ -337,5 +339,69 @@ def test_s0_result_exposes_contract_fields(tmp_path):
     assert row["status"] == "accepted"
     assert row["crypto_fact"]["primitive"] == "AES"
     assert row["usage_candidates"][0]["usage"] == "Data_At_Rest_Encryption"
-    assert row["usage_resolution"]["method"] == "pending"
-    assert row["fact"]["usage"] is None
+    assert row["usage_resolution"]["method"] == "unknown"
+    assert row["usage_resolution"]["manual_review"] is True
+    assert row["fact"]["usage"] == "Unknown"
+
+
+def test_s0_resolves_jwt_usage(tmp_path):
+    repo = _repo(tmp_path)
+    ticket = _ticket()
+    ticket["candidate"] = {"primitive": "HMAC", "call": "jwt.encode",
+                           "unresolved_slots": [], "literal_params": {}}
+    response = json.dumps({
+        "fact": {"primitive": "HMAC", "mode": None, "curve": None, "key_size": None},
+        "usage_candidates": [{"usage": "Authentication_Signature",
+                              "evidence_ids": ["ev_0"], "confidence": 0.5}],
+        "field_evidence": {"primitive": ["ev_0"]},
+        "gaps": [],
+    })
+    result = run_s0(ticket, repo, DummyModel([response]))
+    assert result.status == "accepted"
+    assert result.fact["usage"] == "Token_Signing"
+    assert result.usage_resolution.rule == "jwt_token_signing"
+
+
+def test_s0_resolves_kem_and_tls(tmp_path):
+    repo = _repo(tmp_path)
+    kem_ticket = _ticket()
+    kem_ticket["candidate"] = {"primitive": "ML-KEM", "call": "ml_kem_encaps",
+                               "unresolved_slots": [], "literal_params": {}}
+    kem = json.dumps({
+        "fact": {"primitive": "ML-KEM", "mode": "ML-KEM-768", "curve": None,
+                 "key_size": None},
+        "field_evidence": {"primitive": ["ev_0"], "mode": ["ev_0"]},
+        "gaps": [],
+    })
+    result = run_s0(kem_ticket, repo, DummyModel([kem]))
+    assert result.status == "accepted"
+    assert result.fact["usage"] == "Key_Exchange"
+
+    tls_ticket = _ticket()
+    tls_ticket["candidate"] = {"primitive": "AES", "call": "tls_transport",
+                               "unresolved_slots": [], "literal_params": {}}
+    tls = json.dumps({
+        "fact": {"primitive": "AES", "mode": "GCM", "curve": None, "key_size": 256},
+        "field_evidence": {"primitive": ["ev_0"], "mode": ["ev_0"],
+                            "key_size": ["ev_0"]},
+        "gaps": [],
+    })
+    result = run_s0(tls_ticket, repo, DummyModel([tls]))
+    assert result.status == "accepted"
+    assert result.fact["usage"] == "Data_In_Transit_Encryption"
+
+
+def test_s0_resolves_fido_signature(tmp_path):
+    repo = _repo(tmp_path)
+    ticket = _ticket()
+    ticket["candidate"] = {"primitive": "ECDSA", "call": "fido_sign",
+                           "unresolved_slots": [], "literal_params": {}}
+    response = json.dumps({
+        "fact": {"primitive": "ECDSA", "mode": None, "curve": "P-256",
+                 "key_size": None},
+        "field_evidence": {"primitive": ["ev_0"], "curve": ["ev_0"]},
+        "gaps": [],
+    })
+    result = run_s0(ticket, repo, DummyModel([response]))
+    assert result.status == "accepted"
+    assert result.fact["usage"] == "Authentication_Signature"

@@ -62,12 +62,13 @@ class UsageResolution:
     confidence: float = 0.0
     reason: str = ""
     cue: str = ""
+    manual_review: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {"value": self.value, "method": self.method, "rule": self.rule,
                 "evidence_ids": list(self.evidence_ids),
                 "confidence": self.confidence, "reason": self.reason,
-                "cue": self.cue}
+                "cue": self.cue, "manual_review": self.manual_review}
 
 
 def _get(obj: Any, key: str, default: Any = None) -> Any:
@@ -179,7 +180,7 @@ def _vote(candidates: list[UsageCandidate], text: str, evidence: Iterable[Any]) 
         scored.append((score, c))
     if not scored:
         return UsageResolution(None, "unknown", "no_candidates", [], 0.0,
-                               "no usage candidates", "")
+                               "no usage candidates", "", manual_review=True)
     scored.sort(key=lambda item: item[0], reverse=True)
     top_score, top = scored[0]
     second = scored[1][0] if len(scored) > 1 else 0.0
@@ -187,7 +188,7 @@ def _vote(candidates: list[UsageCandidate], text: str, evidence: Iterable[Any]) 
         return UsageResolution(None, "unknown", "candidate_margin",
                                [], top_score,
                                "no candidate has a sufficient cue/evidence margin",
-                               top.cue)
+                               top.cue, manual_review=True)
     return UsageResolution(top.usage, "candidate_vote", "candidate_vote",
                            list(top.evidence_ids), top_score,
                            "top candidate has cue/evidence support", top.cue)
