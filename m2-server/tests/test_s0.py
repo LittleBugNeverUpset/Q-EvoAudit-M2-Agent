@@ -65,10 +65,13 @@ def test_s0_accepts_after_gap_closure(tmp_path):
     assert result.evidence[-1].supports == ["usage"]
 
 
-def test_s0_explicit_abstain(tmp_path):
+def test_s0_explicit_abstain_without_seed(tmp_path):
     repo = _repo(tmp_path)
+    ticket = _ticket()
+    ticket["candidate"] = {"primitive": None, "call": "x", "unresolved_slots": [],
+                           "literal_params": {}}
     abstain = json.dumps({"resolution": "Abstain", "abstain_reason": "dynamic usage"})
-    result = run_s0(_ticket(), repo, DummyModel([abstain]))
+    result = run_s0(ticket, repo, DummyModel([abstain]))
     assert result.status == "abstain"
     assert result.reason == "dynamic usage"
 
@@ -173,3 +176,19 @@ def test_s0_accepts_hmac_without_key_size(tmp_path):
     result = run_s0(ticket, repo, DummyModel([response]))
     assert result.status == "accepted"
     assert result.fact["primitive"] == "HMAC"
+
+
+def test_s0_challenges_one_premature_abstain(tmp_path):
+    repo = _repo(tmp_path)
+    first = json.dumps({"resolution": "Abstain", "abstain_reason": "not enough"})
+    second = json.dumps({
+        "fact": {"primitive": "AES", "mode": "GCM", "key_size": 256,
+                 "usage": "Data_At_Rest_Encryption"},
+        "field_evidence": {"primitive": ["ev_0"], "mode": ["ev_0"],
+                            "key_size": ["ev_0"], "usage": ["ev_2"]},
+        "gaps": [],
+    })
+    result = run_s0(_ticket(), repo, DummyModel([first, second]))
+    assert result.status == "accepted"
+    assert result.rounds == 2
+    assert result.tool_calls >= 1

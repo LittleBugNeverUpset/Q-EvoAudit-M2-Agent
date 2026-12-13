@@ -706,8 +706,23 @@ def run_s0(
                             len(box.calls), "synthesis returned invalid JSON")
 
         if payload.get("resolution") in {"Abstain", "Failed_Evidence"}:
-            return S0Result("abstain", fact, field_evidence, evidence, gaps, rounds,
-                            len(box.calls), payload.get("abstain_reason") or "synthesis abstained")
+            # One challenge: if the locator gives a seed and a targeted task is
+            # possible, do not accept a premature abstain; try the gaps first.
+            if rounds == 1 and seed:
+                seeded_gaps = plan_required_gaps(seed, ticket)
+                if seeded_gaps:
+                    payload = {
+                        "fact": seed,
+                        "field_evidence": {k: ["ev_0"] for k in seed},
+                        "gaps": [g.to_dict() for g in seeded_gaps],
+                    }
+                    feedback = ["The model abstained before trying a tool; investigate these gaps first."]
+                else:
+                    return S0Result("abstain", fact, field_evidence, evidence, gaps, rounds,
+                                    len(box.calls), payload.get("abstain_reason") or "synthesis abstained")
+            else:
+                return S0Result("abstain", fact, field_evidence, evidence, gaps, rounds,
+                                len(box.calls), payload.get("abstain_reason") or "synthesis abstained")
 
         raw_fact = dict(payload.get("fact") or {})
         if not raw_fact:
