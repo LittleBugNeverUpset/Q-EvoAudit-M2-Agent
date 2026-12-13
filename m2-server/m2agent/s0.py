@@ -428,7 +428,10 @@ def _clean_curve(value: Any, primitive: Optional[str]) -> Optional[str]:
 
 def _plausible_key_size(primitive: Optional[str], value: int) -> bool:
     """Reject semantically impossible key sizes (e.g. DH 320)."""
-    if primitive in {"RSA", "DSA", "DH"}:
+    if primitive == "RSA":
+        # Small RSA sizes occur in L4 test vectors (e.g. 384 bits).
+        return value >= 256 and value % 8 == 0
+    if primitive in {"DSA", "DH"}:
         return value >= 512 and value % 8 == 0
     if primitive == "AES":
         return value in {128, 192, 256}

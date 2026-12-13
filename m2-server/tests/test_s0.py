@@ -576,3 +576,14 @@ def test_key_size_semantics_and_modulus_bits():
         "static final BigInteger MODULUS = new BigInteger(\"FF\", 16);\n",
         field="key_size", primitive="DH", limit=2)
     assert symbols[0] == "MODULUS"
+
+
+def test_rsa_test_vector_size_allowed():
+    from m2agent.s0 import normalize_fact
+
+    fact, errors = normalize_fact({
+        "primitive": "RSA", "mode": None, "curve": None,
+        "key_size": 384, "usage": "Test_Vector",
+    })
+    assert fact["key_size"] == 384
+    assert errors == []
