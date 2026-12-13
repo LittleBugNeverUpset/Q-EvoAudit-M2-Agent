@@ -58,6 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     repo_root = Path(args.repo_root)
     maps: dict[str, RepoMap] = {}
     counts: Counter = Counter()
+    usage_counts: Counter = Counter()
     errors = []
     started = time.monotonic()
 
@@ -84,10 +85,14 @@ def main(argv: list[str] | None = None) -> int:
             row = {"ticket_id": ticket["ticket_id"], "repo_id": ticket["repo_id"], **result.to_dict()}
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
             counts[result.status] += 1
+            method = result.usage_resolution.method if result.usage_resolution else "none"
+            usage_counts[method] += 1
             print(f"[{i}/{len(tickets)}] {ticket['ticket_id']} {result.status} "
-                  f"rounds={result.rounds} tools={result.tool_calls}", file=sys.stderr)
+                  f"rounds={result.rounds} tools={result.tool_calls} usage={method}",
+                  file=sys.stderr)
 
-    summary = {"tickets": len(tickets), "outcomes": dict(counts), "errors": errors,
+    summary = {"tickets": len(tickets), "outcomes": dict(counts),
+               "usage_resolution": dict(usage_counts), "errors": errors,
                "elapsed_s": round(time.monotonic() - started, 2), "out": str(out)}
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0 if not errors else 1

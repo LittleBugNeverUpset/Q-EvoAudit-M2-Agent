@@ -36,11 +36,14 @@ def _ticket():
 
 def _resp1():
     return json.dumps({
-        "fact": {"primitive": "AES", "mode": "GCM", "key_size": 256, "usage": "Unknown"},
-        "field_evidence": {"primitive": ["ev_0"], "mode": ["ev_0"], "key_size": ["ev_0"]},
-        "gaps": [{"field": "usage", "gap_type": "missing_caller",
-                  "why": "caller not in evidence", "tool": "find_calls",
-                  "args": {"symbol": "Cipher.getInstance"}}],
+        "fact": {"primitive": "AES", "mode": "GCM", "key_size": None,
+                 "usage": "Data_At_Rest_Encryption"},
+        "usage_candidates": [{"usage": "Data_At_Rest_Encryption",
+                              "evidence_ids": ["ev_0"], "confidence": 0.5}],
+        "field_evidence": {"primitive": ["ev_0"], "mode": ["ev_0"]},
+        "gaps": [{"field": "key_size", "gap_type": "missing_value",
+                  "why": "key size not in window", "tool": "lookup_config",
+                  "args": {"key_pattern": "key_size|bits"}}],
     })
 
 
@@ -48,8 +51,10 @@ def _resp2():
     return json.dumps({
         "fact": {"primitive": "AES", "mode": "GCM", "key_size": 256,
                  "usage": "Data_At_Rest_Encryption"},
+        "usage_candidates": [{"usage": "Data_At_Rest_Encryption",
+                              "evidence_ids": ["ev_2"], "confidence": 0.8}],
         "field_evidence": {"primitive": ["ev_0"], "mode": ["ev_0"],
-                            "key_size": ["ev_0"], "usage": ["ev_2"]},
+                            "key_size": ["ev_2"]},
         "gaps": [],
     })
 
@@ -58,11 +63,12 @@ def test_s0_accepts_after_gap_closure(tmp_path):
     repo = _repo(tmp_path)
     result = run_s0(_ticket(), repo, DummyModel([_resp1(), _resp2()]))
     assert result.status == "accepted"
-    assert result.fact["usage"] == "Data_At_Rest_Encryption"
+    assert result.fact["usage"] is None  # v7: usage is resolved separately
+    assert result.usage_candidates[0].usage == "Data_At_Rest_Encryption"
     assert result.rounds == 2
     assert result.tool_calls == 1
-    assert any(unit.source_tool == "find_calls" for unit in result.evidence)
-    assert result.evidence[-1].supports == ["usage"]
+    assert any(unit.source_tool == "lookup_config" for unit in result.evidence)
+    assert result.evidence[-1].supports == ["key_size"]
 
 
 def test_s0_explicit_abstain_without_seed(tmp_path):
@@ -130,7 +136,7 @@ def test_normalize_fact_aliases_and_applicability():
     assert errors == []
 
 
-def test_s0_does_not_accept_invalid_usage(tmp_path):
+def test_s0_ignores_invalid_usage_candidate(tmp_path):
     repo = _repo(tmp_path)
     bad = json.dumps({
         "fact": {"primitive": "ECDSA", "mode": "ECDSA", "curve": "SECP256R1",
@@ -139,8 +145,9 @@ def test_s0_does_not_accept_invalid_usage(tmp_path):
         "gaps": [],
     })
     result = run_s0(_ticket(), repo, DummyModel([bad]))
-    assert result.status == "abstain"
-    assert any(g.field == "usage" for g in result.gaps)
+    assert result.status == "accepted"
+    assert result.fact["usage"] is None
+    assert result.usage_candidates == []
 
 
 def test_seed_fact_and_hmac_applicability():
@@ -209,6 +216,9 @@ def test_s0_forces_l4_usage_to_test_vector(tmp_path):
     result = run_s0(ticket, repo, DummyModel([response]))
     assert result.status == "accepted"
     assert result.fact["usage"] == "Test_Vector"
+    assert result.usage_resolution is not None
+    assert result.usage_resolution.method == "test_rule"
+    assert result.usage_candidates[0].usage == "Test_Vector"
 
 
 def test_s0_requires_tool_evidence_for_unknown_primitive(tmp_path):
@@ -228,19 +238,20 @@ def test_s0_requires_tool_evidence_for_unknown_primitive(tmp_path):
     assert result.tool_calls >= 1
 
 
-def test_s0_requires_tool_evidence_for_usage(tmp_path):
+def test_legacy_usage_is_candidate_not_fact(tmp_path):
     repo = _repo(tmp_path)
-    first = json.dumps({
+    response = json.dumps({
         "fact": {"primitive": "AES", "mode": "GCM", "key_size": 256,
                  "usage": "Data_At_Rest_Encryption"},
         "field_evidence": {"primitive": ["ev_0"], "mode": ["ev_0"],
                             "key_size": ["ev_0"], "usage": ["ev_0"]},
         "gaps": [],
     })
-    second = json.dumps({"resolution": "Abstain", "abstain_reason": "no caller"})
-    result = run_s0(_ticket(), repo, DummyModel([first, second]))
-    assert result.status == "abstain"
-    assert result.tool_calls >= 1
+    result = run_s0(_ticket(), repo, DummyModel([response]))
+    assert result.status == "accepted"
+    assert result.fact["usage"] is None
+    assert result.usage_candidates[0].usage == "Data_At_Rest_Encryption"
+    assert result.usage_candidates[0].legacy is True
 
 
 def test_normalize_hmac_mode_and_ml_parameter_set():
@@ -288,3 +299,43 @@ def test_hs_alias_and_pqc_mode_gap(tmp_path):
     result = run_s0(ticket, _repo(tmp_path), DummyModel([response, second]))
     assert result.status == "abstain"
     assert any(g.field == "mode" for g in result.gaps)
+
+
+def test_parse_usage_candidates_and_legacy():
+    from m2agent.s0 import _parse_usage_candidates
+
+    payload = {
+        "fact": {"usage": "Authentication_Signature"},
+        "usage_candidates": [
+            {"usage": "Token_Signing", "evidence_ids": ["ev_2"], "confidence": 0.8,
+             "cue": "jwt.encode"},
+            {"usage": "Token_Signing", "evidence_ids": ["ev_3"], "confidence": 0.9},
+            {"usage": "not_a_usage"},
+            {"usage": "Key_Exchange", "evidence_ids": "ev_4", "confidence": 2.0},
+        ],
+    }
+    candidates = _parse_usage_candidates(payload, {"usage": ["ev_0"]})
+    assert [c.usage for c in candidates] == [
+        "Token_Signing", "Key_Exchange", "Authentication_Signature"]
+    assert candidates[0].evidence_ids == ["ev_2"]
+    assert candidates[1].confidence == 1.0
+    assert candidates[2].legacy is True
+
+
+def test_s0_result_exposes_contract_fields(tmp_path):
+    repo = _repo(tmp_path)
+    response = json.dumps({
+        "fact": {"primitive": "AES", "mode": "GCM", "key_size": 256},
+        "usage_candidates": [{"usage": "Data_At_Rest_Encryption",
+                              "evidence_ids": ["ev_0"], "confidence": 0.6}],
+        "field_evidence": {"primitive": ["ev_0"], "mode": ["ev_0"],
+                            "key_size": ["ev_0"]},
+        "gaps": [],
+    })
+    result = run_s0(_ticket(), repo, DummyModel([response]))
+    row = result.to_dict()
+    assert row["status"] == "accepted"
+    assert row["crypto_fact"]["primitive"] == "AES"
+    assert row["usage_candidates"][0]["usage"] == "Data_At_Rest_Encryption"
+    assert row["usage_resolution"]["method"] == "pending"
+    assert row["fact"]["usage"] is None

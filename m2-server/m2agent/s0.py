@@ -32,6 +32,8 @@ ALLOWED_TOOLS = {
     "lookup_config",
 }
 
+CRYPTO_FIELDS = ("primitive", "mode", "curve", "key_size")
+# Backward-compatible alias for the pre-v7 validator/tests.
 FACT_FIELDS = ("primitive", "mode", "curve", "key_size", "usage")
 
 PRIMITIVE_VALUES = {
@@ -60,7 +62,8 @@ CURVE_VALUES = {"P-256", "P-384", "P-521", "SECP256R1", "SECP384R1", "SECP521R1"
 
 SYSTEM_PROMPT = """You are the synthesis engine of a cryptography audit.
 You receive a ticket, a structural repository map, and an evidence set.
-Synthesize a fact from the evidence, or identify exactly what evidence is missing.
+Synthesize the cryptographic fact from the evidence, or identify exactly what
+evidence is missing. Usage is NOT part of the fact; propose usage candidates.
 
 Allowed primitive values:
 RSA, ECDSA, ECDH, DH, DSA, Ed25519, Ed448, X25519, AES, ChaCha20, 3DES, DES,
@@ -75,51 +78,64 @@ Data_In_Transit_Encryption, Password_Hashing, Token_Signing,
 Non_Security_Checksum, Cache_Key, Test_Vector, Capability_Probe,
 Documentation, Unknown.
 
-Field rules:
+Crypto field rules:
 - HMAC: curve is NOT applicable (null); mode is optional and only "HMAC-<HASH>"
   when the hash is visible; key_size is optional.
 - ECDSA/ECDH: curve is required; key_size MUST be null; mode MUST be null.
 - RSA/DSA/DH: key_size is required; curve MUST be null; mode is optional.
 - AES: key_size is required; mode is GCM/CBC/CTR/... when visible.
+- ML-KEM/ML-DSA/SLH-DSA: mode (parameter set) is required.
 - Never write "UNKNOWN", "N/A", "digest", "generate", or a code expression into
   mode/curve; use null instead.
 - key_size is an integer or null; 0 is not a valid size.
 - Do not create gaps for fields that are not applicable to the primitive.
-- Usage guidance:
-  JWT/JWS/session token issuance -> Token_Signing;
+- A non-null fact field MUST cite evidence ids in `field_evidence`.
+
+Usage rules:
+- Do NOT put usage inside `fact`.
+- Return up to 3 `usage_candidates`, each with a usage value, evidence ids
+  and/or a short cue. Candidates are proposals; the harness resolves them.
+- JWT/JWS/session token issuance -> Token_Signing;
   TLS/SSH handshake/record MAC or transcript hash -> Data_In_Transit_Encryption;
   auxiliary HMAC inside a signature implementation (e.g. RFC6979) -> Authentication_Signature;
   test code / test vectors -> Test_Vector;
   a keygen helper with no unique purpose -> Unknown.
-- If difficulty is L4_Hard_Negative or l4_subtype is TEST_CODE, usage MUST be
-  Test_Vector; this is a resolved answer, not a gap.
-- A non-null field MUST cite evidence ids in `field_evidence`.
-- If a required field is missing and no evidence can be obtained, emit a gap;
+- If difficulty is L4_Hard_Negative or l4_subtype is TEST_CODE, return exactly
+  one candidate: Test_Vector.
+- If no usage can be proposed, return an empty list, not a made-up value.
+
+Other rules:
+- If a required crypto field is missing and no evidence can be obtained, emit a gap;
   if the gap cannot be closed, return an Abstain.
 - Re-synthesize from the full evidence set; do not extend a previous answer.
 - Return ONE JSON object, no markdown.
 
 Output:
 {
-  "fact": {"primitive": "AES", "mode": "GCM", "curve": null, "key_size": 256, "usage": "Data_At_Rest_Encryption"},
-  "field_evidence": {"primitive": ["ev_0"], "mode": ["ev_0"], "key_size": ["ev_0"], "usage": ["ev_1"]},
+  "fact": {"primitive": "AES", "mode": "GCM", "curve": null, "key_size": 256},
+  "usage_candidates": [
+    {"usage": "Data_At_Rest_Encryption", "evidence_ids": ["ev_1"],
+     "confidence": 0.7, "cue": "encrypt_to_keystore"}
+  ],
+  "field_evidence": {"primitive": ["ev_0"], "mode": ["ev_0"], "key_size": ["ev_0"]},
   "gaps": [
-    {"field": "usage", "gap_type": "missing_caller", "why": "...",
-     "tool": "find_calls", "args": {"symbol": "Cipher.getInstance"}}
+    {"field": "key_size", "gap_type": "missing_value", "why": "...",
+     "tool": "lookup_config", "args": {"key_pattern": "key_size|bits"}}
   ],
   "confidence": 0.0
 }
 
-If the evidence is sufficient and every non-null field is grounded, return gaps=[].
-If a required field is missing but a tool could add evidence, return fact + gaps.
-Do NOT return Abstain just because the initial window is incomplete.
+If the evidence is sufficient and every non-null crypto field is grounded,
+return gaps=[].
+If a required crypto field is missing but a tool could add evidence, return
+fact + gaps. Do NOT return Abstain just because the initial window is incomplete.
 Only return Abstain when no tool task could possibly add evidence:
 {"resolution": "Abstain", "abstain_reason": "..."}
 
 Gap task examples:
-- usage missing: {"field":"usage","gap_type":"missing_caller","tool":"find_calls","args":{"symbol":"Cipher.getInstance"}}
 - key_size missing: {"field":"key_size","gap_type":"missing_value","tool":"lookup_config","args":{"key_pattern":"key_size|keySize|bits"}}
 - curve missing: {"field":"curve","gap_type":"missing_value","tool":"trace_symbol_def","args":{"symbol":"curve"}}
+- primitive missing: {"field":"primitive","gap_type":"missing_value","tool":"grep_repo","args":{"pattern":"AES|RSA|ECDSA|HMAC|ML-KEM|ML-DSA"}}
 Use only the allowed tools; do not invent tool names.
 """
 
@@ -188,6 +204,35 @@ class EvidenceGap:
 
 
 @dataclass
+class UsageCandidate:
+    usage: str
+    evidence_ids: list[str] = field(default_factory=list)
+    confidence: float = 0.0
+    cue: str = ""
+    legacy: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"usage": self.usage, "evidence_ids": list(self.evidence_ids),
+                "confidence": self.confidence, "cue": self.cue,
+                "legacy": self.legacy}
+
+
+@dataclass
+class UsageResolution:
+    value: Optional[str]
+    method: str
+    rule: str = ""
+    evidence_ids: list[str] = field(default_factory=list)
+    confidence: float = 0.0
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"value": self.value, "method": self.method, "rule": self.rule,
+                "evidence_ids": list(self.evidence_ids),
+                "confidence": self.confidence, "reason": self.reason}
+
+
+@dataclass
 class S0Result:
     status: str  # accepted | abstain
     fact: dict[str, Any]
@@ -197,11 +242,18 @@ class S0Result:
     rounds: int
     tool_calls: int
     reason: Optional[str] = None
+    crypto_fact: dict[str, Any] = field(default_factory=dict)
+    usage_candidates: list[UsageCandidate] = field(default_factory=list)
+    usage_resolution: Optional[UsageResolution] = None
 
     def to_dict(self) -> dict[str, Any]:
+        crypto = self.crypto_fact or {k: self.fact.get(k) for k in CRYPTO_FIELDS}
         return {
             "status": self.status,
             "fact": self.fact,
+            "crypto_fact": crypto,
+            "usage_candidates": [c.to_dict() for c in self.usage_candidates],
+            "usage_resolution": self.usage_resolution.to_dict() if self.usage_resolution else None,
             "field_evidence": self.field_evidence,
             "evidence": [e.to_dict() for e in self.evidence],
             "gaps": [g.to_dict() for g in self.gaps],
@@ -472,18 +524,12 @@ def seed_fact(ticket: Any) -> dict[str, Any]:
 def plan_required_gaps(fact: dict[str, Any], ticket: Any) -> list[EvidenceGap]:
     """Deterministic fallback gaps for missing required fields."""
     primitive = fact.get("primitive")
-    candidate = _get(ticket, "candidate", {}) or {}
-    call = candidate.get("call") if isinstance(candidate, dict) else None
     gaps: list[EvidenceGap] = []
     if primitive is None:
         return [EvidenceGap(field="primitive", gap_type="missing_value",
                             why="primitive is not visible", tool="grep_repo",
                             args={"pattern": "AES|RSA|ECDSA|HMAC|ChaCha20|ML-KEM|ML-DSA",
                                   "max_hits": 20})]
-    if not fact.get("usage"):
-        gaps.append(EvidenceGap(field="usage", gap_type="missing_caller",
-                                why="usage needs caller/protocol context",
-                                tool="find_calls", args={"symbol": call or ""}))
     if _field_required("key_size", primitive) and fact.get("key_size") is None:
         gaps.append(EvidenceGap(field="key_size", gap_type="missing_value",
                                 why="key_size is required for this primitive",
@@ -498,14 +544,12 @@ def plan_required_gaps(fact: dict[str, Any], ticket: Any) -> list[EvidenceGap]:
     return gaps
 
 
-def normalize_fact(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+def normalize_crypto_fact(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Normalize the four crypto fields; usage is deliberately not part of it."""
     errors: list[str] = []
     primitive = normalize_primitive(raw.get("primitive"))
     if primitive is None:
         errors.append("primitive is missing or not an allowed value")
-    usage = normalize_usage(raw.get("usage"))
-    if usage is None:
-        errors.append("usage is missing or not an allowed value")
     mode = _clean_mode(raw.get("mode"), primitive)
     curve = _clean_curve(raw.get("curve"), primitive)
     key_size = _clean_key_size(raw.get("key_size"), primitive)
@@ -517,7 +561,7 @@ def normalize_fact(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
             curve, mode = mapped, None
 
     fact = {"primitive": primitive, "mode": mode, "curve": curve,
-            "key_size": key_size, "usage": usage}
+            "key_size": key_size}
 
     if primitive in SIZE_REQUIRED and key_size is None:
         errors.append(f"key_size is required for {primitive}")
@@ -526,6 +570,64 @@ def normalize_fact(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     if primitive in {"ML-KEM", "ML-DSA", "SLH-DSA"} and mode is None:
         errors.append(f"mode is required for {primitive}")
     return fact, errors
+
+
+def normalize_fact(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Legacy full-fact API (crypto + usage); kept for existing tests."""
+    fact, errors = normalize_crypto_fact(raw)
+    usage = normalize_usage(raw.get("usage"))
+    if usage is None:
+        errors.append("usage is missing or not an allowed value")
+    fact["usage"] = usage
+    return fact, errors
+
+
+def validate_crypto_fact(
+    raw: dict[str, Any],
+    field_evidence: dict[str, list[str]],
+    evidence_by_id: dict[str, EvidenceUnit],
+) -> tuple[dict[str, Any], dict[str, list[str]], list[EvidenceGap], list[str]]:
+    """Evidence-gate only the crypto fields; usage is resolved separately."""
+    fact, errors = normalize_crypto_fact(raw)
+    filtered: dict[str, list[str]] = {}
+    gaps: list[EvidenceGap] = []
+    dropped: list[str] = []
+
+    for field_name in CRYPTO_FIELDS:
+        value = fact.get(field_name)
+        if value is None:
+            continue
+        ids = field_evidence.get(field_name) or []
+        if _ids_support(ids, field_name, evidence_by_id):
+            filtered[field_name] = ids
+            continue
+        if field_name in {"primitive", "key_size", "curve"}:
+            gaps.append(EvidenceGap(
+                field=field_name,
+                gap_type="field_not_visible",
+                why=f"{field_name} is set but no evidence unit supports it",
+            ))
+        else:
+            fact[field_name] = None
+            dropped.append(field_name)
+
+    for error in errors:
+        field_name = error.split()[0]
+        if field_name not in CRYPTO_FIELDS:
+            continue
+        if not any(g.field == field_name for g in gaps):
+            gaps.append(EvidenceGap(field=field_name, gap_type="invalid_value", why=error))
+
+    clean_gaps: list[EvidenceGap] = []
+    seen_fields: set[str] = set()
+    for gap in gaps:
+        if gap.field in seen_fields:
+            continue
+        if gap.field in CRYPTO_FIELDS and not _field_applicable(gap.field, fact.get("primitive")):
+            continue
+        seen_fields.add(gap.field)
+        clean_gaps.append(gap)
+    return fact, filtered, clean_gaps, dropped
 
 
 def _ids_support(ids: list[str], field_name: str, evidence_by_id: dict[str, EvidenceUnit]) -> bool:
@@ -645,6 +747,57 @@ def _normalize_field_evidence(data: dict[str, Any]) -> dict[str, list[str]]:
     return out
 
 
+def _parse_usage_candidates(
+    payload: dict[str, Any],
+    field_evidence: dict[str, list[str]],
+) -> list[UsageCandidate]:
+    """Parse v7 candidates; convert legacy fact.usage into a candidate.
+
+    Legacy usage is deliberately *not* accepted as a fact. It becomes a
+    candidate with cue=legacy_fact_usage and must be resolved later.
+    """
+    raw = payload.get("usage_candidates")
+    if isinstance(raw, dict):
+        raw = [raw]
+    out: list[UsageCandidate] = []
+    seen: set[str] = set()
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, str):
+                usage = normalize_usage(item)
+                evidence_ids: list[str] = []
+                confidence = 0.0
+                cue = ""
+            elif isinstance(item, dict):
+                usage = normalize_usage(item.get("usage"))
+                ids = item.get("evidence_ids") or item.get("evidence") or []
+                if isinstance(ids, str):
+                    ids = [ids]
+                evidence_ids = [str(x) for x in ids if x]
+                try:
+                    confidence = max(0.0, min(1.0, float(item.get("confidence") or 0.0)))
+                except (TypeError, ValueError):
+                    confidence = 0.0
+                cue = str(item.get("cue") or "")
+            else:
+                continue
+            if usage is None or usage in seen:
+                continue
+            seen.add(usage)
+            out.append(UsageCandidate(usage, evidence_ids, confidence, cue))
+            if len(out) >= 3:
+                break
+
+    legacy_usage = normalize_usage((payload.get("fact") or {}).get("usage"))
+    if legacy_usage and legacy_usage not in seen:
+        legacy_ids = [str(x) for x in (field_evidence.get("usage") or []) if x]
+        out.append(UsageCandidate(
+            legacy_usage, legacy_ids, confidence=0.3,
+            cue="legacy_fact_usage", legacy=True,
+        ))
+    return out[:3]
+
+
 def _scope_file_line(args: dict[str, Any], ticket: Any) -> tuple[str, int, int]:
     file = str(args.get("file") or _get(ticket, "file") or "")
     line = int(args.get("line") or _get(ticket, "line") or 1)
@@ -701,7 +854,7 @@ def run_s0(
             end_line=line + 25,
             raw_code=preview,
             source_tool="preview",
-            supports=list(FACT_FIELDS),
+            supports=list(CRYPTO_FIELDS),
             confidence=0.4,
         )
     ]
@@ -724,6 +877,8 @@ def run_s0(
     seed = seed_fact(ticket)
     fact: dict[str, Any] = {}
     field_evidence: dict[str, list[str]] = {}
+    usage_candidates: list[UsageCandidate] = []
+    usage_resolution: Optional[UsageResolution] = None
     rounds = 0
     feedback: list[str] = []
     attempted: set[str] = set()
@@ -731,14 +886,21 @@ def run_s0(
         (u.source_tool, u.file_path, u.start_line, u.summary) for u in evidence
     }
 
+    def _result(status: str, reason: Optional[str] = None) -> S0Result:
+        return S0Result(
+            status, fact, field_evidence, evidence, gaps, rounds, len(box.calls), reason,
+            crypto_fact={k: fact.get(k) for k in CRYPTO_FIELDS},
+            usage_candidates=list(usage_candidates),
+            usage_resolution=usage_resolution,
+        )
+
     for rounds in range(1, max_rounds + 1):
         evidence_by_id = {unit.evidence_id: unit for unit in evidence}
         messages = build_messages(ticket, map_context, evidence, feedback=feedback, seed=seed)
         raw = model.generate(messages)
         payload = _extract_json(raw)
         if payload is None:
-            return S0Result("abstain", fact, field_evidence, evidence, gaps, rounds,
-                            len(box.calls), "synthesis returned invalid JSON")
+            return _result("abstain", "synthesis returned invalid JSON")
 
         if payload.get("resolution") in {"Abstain", "Failed_Evidence"}:
             # One challenge: if the locator gives a seed and a targeted task is
@@ -753,19 +915,19 @@ def run_s0(
                     }
                     feedback = ["The model abstained before trying a tool; investigate these gaps first."]
                 else:
-                    return S0Result("abstain", fact, field_evidence, evidence, gaps, rounds,
-                                    len(box.calls), payload.get("abstain_reason") or "synthesis abstained")
+                    return _result("abstain", payload.get("abstain_reason") or "synthesis abstained")
             else:
-                return S0Result("abstain", fact, field_evidence, evidence, gaps, rounds,
-                                len(box.calls), payload.get("abstain_reason") or "synthesis abstained")
+                return _result("abstain", payload.get("abstain_reason") or "synthesis abstained")
 
         raw_fact = dict(payload.get("fact") or {})
         if not raw_fact:
             raw_fact = dict(seed)
         raw_field_evidence = _normalize_field_evidence(payload.get("field_evidence") or {})
         model_gaps = [EvidenceGap.from_dict(g) for g in (payload.get("gaps") or []) if isinstance(g, dict)]
+        usage_candidates = _parse_usage_candidates(payload, raw_field_evidence)
 
-        fact, field_evidence, validation_gaps, _ = validate_fact(raw_fact, raw_field_evidence, evidence_by_id)
+        fact, field_evidence, validation_gaps, _ = validate_crypto_fact(
+            raw_fact, raw_field_evidence, evidence_by_id)
         if fact.get("primitive") == "UNKNOWN":
             ids = field_evidence.get("primitive") or []
             backed = any(
@@ -782,46 +944,35 @@ def run_s0(
                 ))
         if _is_l4(ticket):
             fact["usage"] = "Test_Vector"
-            field_evidence["usage"] = field_evidence.get("usage") or ["ev_0"]
-            validation_gaps = [g for g in validation_gaps if g.field != "usage"]
-        elif fact.get("usage") not in {None, "Test_Vector"}:
-            usage_ids = field_evidence.get("usage") or []
-            backed = any(
-                evidence_by_id.get(eid) is not None
-                and evidence_by_id[eid].source_tool not in {"preview", "repo_map"}
-                for eid in usage_ids
-            )
-            if not backed:
-                candidate = _get(ticket, "candidate", {}) or {}
-                call = candidate.get("call") if isinstance(candidate, dict) else None
-                validation_gaps.append(EvidenceGap(
-                    field="usage", gap_type="usage_unverified",
-                    why="usage is set but not backed by a tool-retrieved evidence unit",
-                    tool="find_calls" if call else "inspect_code_window",
-                    args={"symbol": call} if call else
-                         {"file": _get(ticket, "file"), "line": int(_get(ticket, "line")), "radius": 25},
-                ))
+            usage_candidates = [UsageCandidate(
+                "Test_Vector", ["ev_0"], 1.0, "l4_test_rule")]
+            usage_resolution = UsageResolution(
+                "Test_Vector", "test_rule", "l4_test_rule", ["ev_0"], 1.0,
+                "L4/test code forces Test_Vector")
+        else:
+            fact["usage"] = None
+            usage_resolution = UsageResolution(
+                None, "pending", "pending", [], 0.0,
+                "usage resolver pending (D5.5.2)")
         gaps = []
         seen_gap_fields: set[str] = set()
         for gap in model_gaps + validation_gaps + plan_required_gaps(fact, ticket):
+            if gap.field not in CRYPTO_FIELDS:
+                continue
             if gap.field in seen_gap_fields:
                 continue
-            if gap.field in FACT_FIELDS and not _field_applicable(gap.field, fact.get("primitive")):
+            if not _field_applicable(gap.field, fact.get("primitive")):
                 continue
-            if _is_l4(ticket) and gap.field == "usage":
-                continue
-            if gap.field in FACT_FIELDS and not _field_required(gap.field, fact.get("primitive")) and fact.get(gap.field) is None:
+            if not _field_required(gap.field, fact.get("primitive")) and fact.get(gap.field) is None:
                 continue
             seen_gap_fields.add(gap.field)
             gaps.append(gap)
 
-        if not any(fact.get(f) is not None for f in FACT_FIELDS) and not gaps:
-            return S0Result("abstain", fact, field_evidence, evidence, gaps, rounds,
-                            len(box.calls), "empty fact and no gaps")
+        if not any(fact.get(f) is not None for f in CRYPTO_FIELDS) and not gaps:
+            return _result("abstain", "empty crypto fact and no gaps")
 
         if not gaps:
-            return S0Result("accepted", fact, field_evidence, evidence, gaps, rounds,
-                            len(box.calls), None)
+            return _result("accepted", None)
 
         feedback = [f"{g.field}: {g.why}" for g in gaps][:4]
 
@@ -857,11 +1008,9 @@ def run_s0(
             evidence.append(unit)
 
         if not new_units:
-            return S0Result("abstain", fact, field_evidence, evidence, gaps, rounds,
-                            len(box.calls), "no new evidence could be collected")
+            return _result("abstain", "no new evidence could be collected")
 
-    return S0Result("abstain", fact, field_evidence, evidence, gaps, rounds,
-                    len(box.calls), "round budget exhausted")
+    return _result("abstain", "round budget exhausted")
 
 
 def build_messages(
