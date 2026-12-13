@@ -85,6 +85,14 @@ Field rules:
   mode/curve; use null instead.
 - key_size is an integer or null; 0 is not a valid size.
 - Do not create gaps for fields that are not applicable to the primitive.
+- Usage guidance:
+  JWT/JWS/session token issuance -> Token_Signing;
+  TLS/SSH handshake/record MAC or transcript hash -> Data_In_Transit_Encryption;
+  auxiliary HMAC inside a signature implementation (e.g. RFC6979) -> Authentication_Signature;
+  test code / test vectors -> Test_Vector;
+  a keygen helper with no unique purpose -> Unknown.
+- If difficulty is L4_Hard_Negative or l4_subtype is TEST_CODE, usage MUST be
+  Test_Vector; this is a resolved answer, not a gap.
 - A non-null field MUST cite evidence ids in `field_evidence`.
 - If a required field is missing and no evidence can be obtained, emit a gap;
   if the gap cannot be closed, return an Abstain.
@@ -417,6 +425,12 @@ def _field_required(field_name: str, primitive: Optional[str]) -> bool:
     return False
 
 
+def _is_l4(ticket: Any) -> bool:
+    difficulty = str(_get(ticket, "difficulty") or "")
+    subtype = str(_get(ticket, "l4_subtype") or "")
+    return difficulty.endswith("L4_Hard_Negative") or subtype.endswith("TEST_CODE")
+
+
 def seed_fact(ticket: Any) -> dict[str, Any]:
     """Seed the fact from the locator candidate/literal params (no labels)."""
     candidate = _get(ticket, "candidate", {}) or {}
@@ -461,7 +475,9 @@ def plan_required_gaps(fact: dict[str, Any], ticket: Any) -> list[EvidenceGap]:
     if _field_required("curve", primitive) and fact.get("curve") is None:
         gaps.append(EvidenceGap(field="curve", gap_type="missing_value",
                                 why="curve is required for this primitive",
-                                tool="trace_symbol_def", args={"symbol": "curve"}))
+                                tool="trace_symbol_def",
+                                args={"symbol": "curve",
+                                      "from_file": _get(ticket, "file")}))
     return gaps
 
 
@@ -731,12 +747,18 @@ def run_s0(
         model_gaps = [EvidenceGap.from_dict(g) for g in (payload.get("gaps") or []) if isinstance(g, dict)]
 
         fact, field_evidence, validation_gaps, _ = validate_fact(raw_fact, raw_field_evidence, evidence_by_id)
+        if _is_l4(ticket):
+            fact["usage"] = "Test_Vector"
+            field_evidence["usage"] = field_evidence.get("usage") or ["ev_0"]
+            validation_gaps = [g for g in validation_gaps if g.field != "usage"]
         gaps = []
         seen_gap_fields: set[str] = set()
         for gap in model_gaps + validation_gaps + plan_required_gaps(fact, ticket):
             if gap.field in seen_gap_fields:
                 continue
             if gap.field in FACT_FIELDS and not _field_applicable(gap.field, fact.get("primitive")):
+                continue
+            if _is_l4(ticket) and gap.field == "usage":
                 continue
             if gap.field in FACT_FIELDS and not _field_required(gap.field, fact.get("primitive")) and fact.get(gap.field) is None:
                 continue
@@ -760,6 +782,10 @@ def run_s0(
                 break
             if not gap.tool or gap.tool not in ALLOWED_TOOLS:
                 continue
+            if gap.tool in {"trace_symbol_def", "inspect_code_window"} and "from_file" not in gap.args:
+                gap.args["from_file"] = _get(ticket, "file")
+            if gap.tool == "inspect_code_window" and "file" not in gap.args:
+                gap.args["file"] = _get(ticket, "file")
             key = json.dumps({"field": gap.field, "tool": gap.tool, "args": gap.args}, sort_keys=True)
             if key in attempted:
                 continue

@@ -192,3 +192,20 @@ def test_s0_challenges_one_premature_abstain(tmp_path):
     assert result.status == "accepted"
     assert result.rounds == 2
     assert result.tool_calls >= 1
+
+
+def test_s0_forces_l4_usage_to_test_vector(tmp_path):
+    repo = _repo(tmp_path)
+    ticket = _ticket()
+    ticket["difficulty"] = "L4_Hard_Negative"
+    ticket["l4_subtype"] = "TEST_CODE"
+    response = json.dumps({
+        "fact": {"primitive": "AES", "mode": "GCM", "curve": None,
+                 "key_size": 256, "usage": "Data_At_Rest_Encryption"},
+        "field_evidence": {"primitive": ["ev_0"], "mode": ["ev_0"],
+                            "key_size": ["ev_0"], "usage": ["ev_0"]},
+        "gaps": [],
+    })
+    result = run_s0(ticket, repo, DummyModel([response]))
+    assert result.status == "accepted"
+    assert result.fact["usage"] == "Test_Vector"
