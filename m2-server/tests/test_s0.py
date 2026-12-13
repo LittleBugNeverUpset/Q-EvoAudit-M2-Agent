@@ -547,3 +547,32 @@ def test_constant_symbols_prefer_field_keywords():
             "DH_PRIVATE_KEY_MINIMUM_BIT_LENGTH = 1536\n")
     symbols = _constant_symbols(text, field="key_size", limit=2)
     assert "DH_PRIVATE_KEY_MINIMUM_BIT_LENGTH" in symbols
+
+
+def test_key_size_semantics_and_modulus_bits():
+    from m2agent.s0 import _constant_symbols, _modulus_bits, normalize_fact
+
+    fact, errors = normalize_fact({
+        "primitive": "DH", "mode": None, "curve": None,
+        "key_size": 320, "usage": "Key_Exchange",
+    })
+    assert fact["key_size"] is None
+    assert any("not plausible" in e for e in errors)
+
+    fact, errors = normalize_fact({
+        "primitive": "AES", "mode": "GCM", "key_size": 128,
+        "usage": "Data_At_Rest_Encryption",
+    })
+    assert fact["key_size"] == 128 and errors == []
+
+    hex_modulus = "F" * 192  # 768 bytes = 6144 bits? 192 hex digits = 768 bits
+    # 192 hex digits = 768 bits; use 384 digits for 1536 bits.
+    hex_modulus = "F" * 384
+    text = f'static final BigInteger MODULUS = new BigInteger("{hex_modulus}", 16);'
+    assert _modulus_bits(text) == 1536
+
+    symbols = _constant_symbols(
+        "DH_PRIVATE_KEY_MINIMUM_BIT_LENGTH = 320;\n"
+        "static final BigInteger MODULUS = new BigInteger(\"FF\", 16);\n",
+        field="key_size", primitive="DH", limit=2)
+    assert symbols[0] == "MODULUS"

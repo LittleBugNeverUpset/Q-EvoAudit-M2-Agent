@@ -426,6 +426,23 @@ def _clean_curve(value: Any, primitive: Optional[str]) -> Optional[str]:
     return mapping.get(upper, text)
 
 
+def _plausible_key_size(primitive: Optional[str], value: int) -> bool:
+    """Reject semantically impossible key sizes (e.g. DH 320)."""
+    if primitive in {"RSA", "DSA", "DH"}:
+        return value >= 512 and value % 8 == 0
+    if primitive == "AES":
+        return value in {128, 192, 256}
+    if primitive == "3DES":
+        return value in {112, 168}
+    if primitive == "DES":
+        return value == 56
+    if primitive == "ChaCha20":
+        return value == 256
+    if primitive == "HMAC":
+        return value > 0
+    return False
+
+
 def _clean_key_size(value: Any, primitive: Optional[str]) -> Optional[int]:
     if value is None or value == "":
         return None
@@ -531,6 +548,9 @@ def normalize_crypto_fact(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str
     mode = _clean_mode(raw.get("mode"), primitive)
     curve = _clean_curve(raw.get("curve"), primitive)
     key_size = _clean_key_size(raw.get("key_size"), primitive)
+    if key_size is not None and not _plausible_key_size(primitive, key_size):
+        errors.append(f"key_size is not plausible for {primitive}")
+        key_size = None
 
     # Move a curve-looking mode into curve for EC primitives.
     if primitive in CURVE_REQUIRED and curve is None and mode:
@@ -842,12 +862,14 @@ _ALTERNATE_TOOLS = {
 }
 
 
-def _constant_symbols(text: str, field: str = "", limit: int = 2) -> list[str]:
+def _constant_symbols(text: str, field: str = "", primitive: str = "",
+                      limit: int = 2) -> list[str]:
     """Pick constants likely to carry the missing field, not just the first ones."""
     keywords = {
-        "key_size": ("BIT", "SIZE", "LEN", "LENGTH", "KEY", "STRENGTH"),
+        "key_size": ("BIT", "SIZE", "LEN", "LENGTH", "KEY", "STRENGTH", "MODULUS"),
         "curve": ("CURVE", "SECP", "ECC", "EC", "PARAM"),
     }.get(field, ())
+    demote = ("PRIVATE", "MINIMUM", "EXPONENT", "IV", "BLOCK", "NONCE", "TAG", "SALT")
     seen: list[str] = []
     scored: list[tuple[int, int, str]] = []
     for pos, match in enumerate(_CONST_RE.finditer(text or "")):
@@ -856,6 +878,10 @@ def _constant_symbols(text: str, field: str = "", limit: int = 2) -> list[str]:
             continue
         seen.append(name)
         score = sum(1 for kw in keywords if kw in name)
+        if any(word in name for word in demote):
+            score -= 3
+        if field == "key_size" and primitive in {"RSA", "DSA", "DH"} and "MODULUS" in name:
+            score += 5
         scored.append((-score, pos, name))
     scored.sort()
     return [name for _, _, name in scored[:limit]]
@@ -875,9 +901,24 @@ def _scope_file_line(args: dict[str, Any], ticket: Any) -> tuple[str, int, int]:
     return file, max(1, line - radius), line + radius
 
 
+def _modulus_bits(text: str) -> Optional[int]:
+    match = re.search(r'new\s+BigInteger\s*\(\s*"([0-9A-Fa-f]+)"\s*,\s*16\s*\)', text or "")
+    if not match:
+        return None
+    try:
+        return int(match.group(1), 16).bit_length()
+    except ValueError:
+        return None
+
+
 def _make_unit(evidence_id: str, gap: EvidenceGap, observation: str, ticket: Any, source_tool: str) -> EvidenceUnit:
     file, start, end = _scope_file_line(gap.args, ticket)
     first = next((ln.strip() for ln in observation.splitlines() if ln.strip()), "(no output)")
+    if (gap.tool == "trace_symbol_def" and gap.field == "key_size"
+            and str(gap.args.get("symbol") or "") == "MODULUS"):
+        bits = _modulus_bits(observation)
+        if bits:
+            first = f"MODULUS bit length = {bits} bits"
     return EvidenceUnit(
         evidence_id=evidence_id,
         kind="call" if gap.gap_type in {"missing_caller", "missing_alias"} else "local",
@@ -911,6 +952,7 @@ def run_s0(
     retry_alternate_tool: bool = False,
     require_inspect_on_required_gap: bool = False,
     trace_constants: bool = False,
+    trace_modulus: bool = False,
     repository_map: Optional[RepoMap] = None,
 ) -> S0Result:
     box = Toolbox(repo_root, max_calls=max_tool_calls)
@@ -1123,7 +1165,14 @@ def run_s0(
             # Trace ALL_CAPS constants seen in the evidence, e.g.
             # DH_PRIVATE_KEY_MINIMUM_BIT_LENGTH or AES_CTR_BYTE_LENGTH.
             if trace_constants and gap.field in {"key_size", "curve"}:
-                for symbol in _constant_symbols("\n".join(observations), field=gap.field):
+                symbols = _constant_symbols(
+                    "\n".join(observations), field=gap.field,
+                    primitive=str(fact.get("primitive") or ""))
+                if (trace_modulus and gap.field == "key_size"
+                        and fact.get("primitive") in {"RSA", "DSA", "DH"}
+                        and "MODULUS" not in symbols):
+                    symbols.insert(0, "MODULUS")
+                for symbol in symbols:
                     if executed >= max_tasks_per_round:
                         break
                     trace_gap = EvidenceGap(
