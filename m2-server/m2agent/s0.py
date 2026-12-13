@@ -1,19 +1,14 @@
-"""S0 minimal evidence-induction loop.
+"""S0 minimal evidence-induction loop (W4 D5).
 
-This is the W4 prototype: instead of one-shot window QA, M2 builds an evidence
-set, synthesizes a candidate fact, identifies evidence gaps, runs targeted tool
-tasks, and re-synthesizes from scratch over the accumulated evidence.
+The loop:
+  E0 = local preview + structural repo map + config index
+  synthesis -> fact + field_evidence + gaps
+  normalize/validate fact; required fields need evidence
+  gaps -> targeted tool tasks -> EvidenceUnit (deterministic constructor)
+  re-synthesize from the full evidence set
+  accept only if the fact is schema-valid and every non-null field is grounded.
 
-The prototype is intentionally conservative in plumbing, not in scope:
-  * E0 = local preview + structural repo map + config keys;
-  * synthesis model returns a candidate fact + per-field evidence ids + gaps;
-  * gaps are translated to bounded tool calls; tool output is normalized into
-    EvidenceUnit objects (deterministic constructor by default);
-  * every non-null field must cite an evidence unit that supports that field;
-  * if no new evidence can be collected, the loop abstains with the open gaps.
-
-A real deployment can replace the deterministic constructor with a 7B model;
-the interface is the same.
+This is deliberately a prototype; the 7B constructor hook is optional.
 """
 
 from __future__ import annotations
@@ -39,24 +34,67 @@ ALLOWED_TOOLS = {
 
 FACT_FIELDS = ("primitive", "mode", "curve", "key_size", "usage")
 
+PRIMITIVE_VALUES = {
+    "RSA", "ECDSA", "ECDH", "DH", "DSA", "Ed25519", "Ed448", "X25519",
+    "AES", "ChaCha20", "3DES", "DES", "RC4", "MD5", "SHA-1", "SHA-256",
+    "SHA-384", "SHA-512", "SHA-3", "HMAC", "ML-KEM", "ML-DSA", "SLH-DSA",
+    "UNKNOWN",
+}
+PRIMITIVE_ALIASES = {
+    "HS256": "HMAC", "HS384": "HMAC", "HS512": "HMAC",
+    "RS256": "RSA", "RS384": "RSA", "RS512": "RSA",
+    "PS256": "RSA", "PS384": "RSA", "PS512": "RSA",
+    "ES256": "ECDSA", "ES384": "ECDSA", "ES512": "ECDSA",
+    "EDDSA": "Ed25519",
+}
+USAGE_VALUES = {
+    "Authentication_Signature", "Key_Exchange", "Data_At_Rest_Encryption",
+    "Data_In_Transit_Encryption", "Password_Hashing", "Token_Signing",
+    "Non_Security_Checksum", "Cache_Key", "Test_Vector", "Capability_Probe",
+    "Documentation", "Unknown",
+}
+USAGE_LOOKUP = {v.lower(): v for v in USAGE_VALUES}
+SIZE_REQUIRED = {"RSA", "DSA", "DH", "AES", "3DES", "DES", "RC4"}
+CURVE_REQUIRED = {"ECDSA", "ECDH", "Ed25519", "Ed448", "X25519"}
+CURVE_VALUES = {"P-256", "P-384", "P-521", "SECP256R1", "SECP384R1", "SECP521R1", "SECP256K1", "X25519"}
+
 SYSTEM_PROMPT = """You are the synthesis engine of a cryptography audit.
 You receive a ticket, a structural repository map, and an evidence set.
-Your job is to synthesize a fact from the evidence, or identify exactly what
-evidence is missing.
+Synthesize a fact from the evidence, or identify exactly what evidence is missing.
 
-Rules:
-- Do not invent. A non-null field must cite evidence ids in `field_evidence`.
-- If a field is not supported, emit a gap with a targeted tool task.
-- Evidence gaps are not failures; they are the next investigation step.
+Allowed primitive values:
+RSA, ECDSA, ECDH, DH, DSA, Ed25519, Ed448, X25519, AES, ChaCha20, 3DES, DES,
+RC4, MD5, SHA-1, SHA-256, SHA-384, SHA-512, SHA-3, HMAC, ML-KEM, ML-DSA,
+SLH-DSA, UNKNOWN.
+Aliases: HS256/HS384/HS512 -> HMAC; RS256/PS256 -> RSA; ES256 -> ECDSA;
+EdDSA -> Ed25519.
+
+Allowed usage values:
+Authentication_Signature, Key_Exchange, Data_At_Rest_Encryption,
+Data_In_Transit_Encryption, Password_Hashing, Token_Signing,
+Non_Security_Checksum, Cache_Key, Test_Vector, Capability_Probe,
+Documentation, Unknown.
+
+Field rules:
+- HMAC: curve is NOT applicable (null); mode is optional and only "HMAC-<HASH>"
+  when the hash is visible; key_size is optional.
+- ECDSA/ECDH: curve is required; key_size MUST be null; mode MUST be null.
+- RSA/DSA/DH: key_size is required; curve MUST be null; mode is optional.
+- AES: key_size is required; mode is GCM/CBC/CTR/... when visible.
+- Never write "UNKNOWN", "N/A", "digest", "generate", or a code expression into
+  mode/curve; use null instead.
+- key_size is an integer or null; 0 is not a valid size.
+- Do not create gaps for fields that are not applicable to the primitive.
+- A non-null field MUST cite evidence ids in `field_evidence`.
+- If a required field is missing and no evidence can be obtained, emit a gap;
+  if the gap cannot be closed, return an Abstain.
 - Re-synthesize from the full evidence set; do not extend a previous answer.
-- Allowed tools: inspect_code_window, grep_repo, trace_symbol_def,
-  find_calls, lookup_config.
 - Return ONE JSON object, no markdown.
 
 Output:
 {
-  "fact": {"primitive": "...", "mode": "...", "curve": "...", "key_size": 0, "usage": "..."},
-  "field_evidence": {"primitive": ["ev_0"], "usage": ["ev_1"]},
+  "fact": {"primitive": "AES", "mode": "GCM", "curve": null, "key_size": 256, "usage": "Data_At_Rest_Encryption"},
+  "field_evidence": {"primitive": ["ev_0"], "mode": ["ev_0"], "key_size": ["ev_0"], "usage": ["ev_1"]},
   "gaps": [
     {"field": "usage", "gap_type": "missing_caller", "why": "...",
      "tool": "find_calls", "args": {"symbol": "Cipher.getInstance"}}
@@ -96,6 +134,18 @@ class EvidenceUnit:
             "supports": list(self.supports),
             "confidence": self.confidence,
         }
+
+    def to_prompt_dict(self) -> dict[str, Any]:
+        payload = {
+            "id": self.evidence_id,
+            "kind": self.kind,
+            "location": f"{self.file_path}:{self.start_line}-{self.end_line}",
+            "supports": list(self.supports),
+            "summary": self.summary,
+        }
+        if self.kind == "local":
+            payload["raw_code"] = self.raw_code[:1200]
+        return payload
 
 
 @dataclass
@@ -149,7 +199,8 @@ class S0Result:
 # Minimal repository map
 # ---------------------------------------------------------------------------
 
-_SKIP_DIRS = {".git", ".github", ".gitlab", ".idea", "__pycache__", ".venv", "venv", "node_modules", "target", "build", "dist"}
+_SKIP_DIRS = {".git", ".github", ".gitlab", ".idea", "__pycache__", ".venv", "venv",
+              "node_modules", "target", "build", "dist"}
 _CONFIG_SUFFIXES = {".yaml", ".yml", ".json", ".properties", ".toml", ".env", ".xml"}
 _SOURCE_SUFFIXES = {".py", ".java"}
 
@@ -178,7 +229,7 @@ class RepoMap:
         out = []
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
             text = line.strip()
-            if text.startswith(("import ", "from ")) or text.startswith("import static "):
+            if text.startswith(("import ", "from ", "import static ")):
                 out.append(text)
             if len(out) >= 30:
                 break
@@ -188,7 +239,10 @@ class RepoMap:
         path = self.root / file
         if not path.is_file():
             return []
-        pattern = re.compile(r"^\s*(?:(?:public|private|protected|static|final|abstract|sealed|non-sealed)\s+)*(class|interface|enum|record)\s+([A-Za-z_]\w*)")
+        pattern = re.compile(
+            r"^\s*(?:(?:public|private|protected|static|final|abstract|sealed|non-sealed)\s+)*"
+            r"(class|interface|enum|record)\s+([A-Za-z_]\w*)"
+        )
         out = []
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
             match = pattern.search(line)
@@ -203,7 +257,8 @@ class RepoMap:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         patterns = [
             re.compile(r"^\s*(?:def|class)\s+([A-Za-z_]\w*)"),
-            re.compile(r"^\s*(?:public|private|protected|static|final|synchronized|native|abstract|transient|volatile|\s)+[\w<>\[\], .]+\s+([A-Za-z_]\w*)\s*\("),
+            re.compile(r"^\s*(?:public|private|protected|static|final|synchronized|native|abstract|"
+                       r"transient|volatile|\s)+[\w<>\[\], .]+\s+([A-Za-z_]\w*)\s*\("),
         ]
         for i in range(min(line, len(lines)) - 1, max(-1, line - 80), -1):
             for pattern in patterns:
@@ -236,11 +291,195 @@ class RepoMap:
         return out
 
     def summary(self) -> dict[str, Any]:
-        return {
-            "root": str(self.root),
-            "source_files": len(self._files(_SOURCE_SUFFIXES)),
-            "config_files": len(self._files(_CONFIG_SUFFIXES)),
-        }
+        return {"root": str(self.root),
+                "source_files": len(self._files(_SOURCE_SUFFIXES)),
+                "config_files": len(self._files(_CONFIG_SUFFIXES))}
+
+
+# ---------------------------------------------------------------------------
+# Fact normalization / validation
+# ---------------------------------------------------------------------------
+
+
+def _clean_text(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def normalize_primitive(value: Any) -> Optional[str]:
+    text = _clean_text(value)
+    if text is None:
+        return None
+    upper = text.upper()
+    if upper in PRIMITIVE_ALIASES:
+        return PRIMITIVE_ALIASES[upper]
+    for candidate in PRIMITIVE_VALUES:
+        if candidate.upper() == upper:
+            return candidate
+    return None
+
+
+def normalize_usage(value: Any) -> Optional[str]:
+    text = _clean_text(value)
+    if text is None:
+        return None
+    return USAGE_LOOKUP.get(text.lower())
+
+
+def _clean_mode(value: Any, primitive: Optional[str]) -> Optional[str]:
+    text = _clean_text(value)
+    if text is None:
+        return None
+    low = text.lower()
+    if low in {"unknown", "n/a", "na", "none", "null", "digest", "generate",
+               "symmetric", "encoding", "-"}:
+        return None
+    if "(" in text or ")" in text or "." in text:
+        return None
+    if primitive and low == primitive.lower():
+        return None
+    if primitive in CURVE_REQUIRED:
+        return None
+    if primitive == "HMAC":
+        if low.startswith("hmac-"):
+            return text.upper()
+        if low in {"sha1", "sha256", "sha384", "sha512", "md5", "sha-1", "sha-256",
+                   "sha-384", "sha-512"}:
+            return f"HMAC-{text.upper().replace('-', '')}"
+        return None
+    if primitive == "AES" and low == "aes":
+        return None
+    return text
+
+
+def _clean_curve(value: Any, primitive: Optional[str]) -> Optional[str]:
+    text = _clean_text(value)
+    if text is None:
+        return None
+    low = text.lower()
+    if low in {"unknown", "n/a", "na", "none", "null", "digest", "generate",
+               "symmetric", "encoding", "-"}:
+        return None
+    if "(" in text or ")" in text or "." in text:
+        return None
+    if primitive not in CURVE_REQUIRED:
+        return None
+    upper = text.upper()
+    mapping = {
+        "P256": "P-256", "P-256": "P-256", "SECP256R1": "P-256",
+        "P384": "P-384", "P-384": "P-384", "SECP384R1": "P-384",
+        "P521": "P-521", "P-521": "P-521", "SECP521R1": "P-521",
+        "SECP256K1": "secp256k1", "SECP256K1": "secp256k1",
+        "X25519": "X25519",
+    }
+    return mapping.get(upper, text)
+
+
+def _clean_key_size(value: Any, primitive: Optional[str]) -> Optional[int]:
+    if value is None or value == "":
+        return None
+    if primitive in CURVE_REQUIRED:
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _field_applicable(field_name: str, primitive: Optional[str]) -> bool:
+    if field_name == "curve":
+        return primitive in CURVE_REQUIRED
+    if field_name == "key_size":
+        return primitive in SIZE_REQUIRED or primitive == "HMAC"
+    if field_name == "mode":
+        return primitive in {"AES", "RSA", "HMAC", "ChaCha20", "DSA", "DH"}
+    return True
+
+
+def normalize_fact(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    errors: list[str] = []
+    primitive = normalize_primitive(raw.get("primitive"))
+    if primitive is None:
+        errors.append("primitive is missing or not an allowed value")
+    usage = normalize_usage(raw.get("usage"))
+    if usage is None:
+        errors.append("usage is missing or not an allowed value")
+    mode = _clean_mode(raw.get("mode"), primitive)
+    curve = _clean_curve(raw.get("curve"), primitive)
+    key_size = _clean_key_size(raw.get("key_size"), primitive)
+
+    # Move a curve-looking mode into curve for EC primitives.
+    if primitive in CURVE_REQUIRED and curve is None and mode:
+        mapped = _clean_curve(mode, primitive)
+        if mapped:
+            curve, mode = mapped, None
+
+    fact = {"primitive": primitive, "mode": mode, "curve": curve,
+            "key_size": key_size, "usage": usage}
+
+    if primitive in SIZE_REQUIRED and key_size is None:
+        errors.append(f"key_size is required for {primitive}")
+    if primitive in CURVE_REQUIRED and curve is None:
+        errors.append(f"curve is required for {primitive}")
+    return fact, errors
+
+
+def _ids_support(ids: list[str], field_name: str, evidence_by_id: dict[str, EvidenceUnit]) -> bool:
+    for evidence_id in ids:
+        unit = evidence_by_id.get(evidence_id)
+        if unit is not None and (field_name in unit.supports or not unit.supports):
+            return True
+    return False
+
+
+def validate_fact(
+    raw: dict[str, Any],
+    field_evidence: dict[str, list[str]],
+    evidence_by_id: dict[str, EvidenceUnit],
+) -> tuple[dict[str, Any], dict[str, list[str]], list[EvidenceGap], list[str]]:
+    fact, errors = normalize_fact(raw)
+    filtered: dict[str, list[str]] = {}
+    gaps: list[EvidenceGap] = []
+    dropped: list[str] = []
+
+    for field_name in FACT_FIELDS:
+        value = fact.get(field_name)
+        if value is None:
+            continue
+        ids = field_evidence.get(field_name) or []
+        if _ids_support(ids, field_name, evidence_by_id):
+            filtered[field_name] = ids
+            continue
+        if field_name in {"primitive", "usage"} or field_name in {"key_size", "curve"}:
+            gaps.append(EvidenceGap(
+                field=field_name,
+                gap_type="field_not_visible",
+                why=f"{field_name} is set but no evidence unit supports it",
+            ))
+        else:
+            fact[field_name] = None
+            dropped.append(field_name)
+
+    # Missing required fields produce a gap if not already present.
+    for error in errors:
+        field_name = error.split()[0]
+        if not any(g.field == field_name for g in gaps):
+            gaps.append(EvidenceGap(field=field_name, gap_type="invalid_value", why=error))
+
+    # Filter gaps to applicable fields and dedupe by field.
+    clean_gaps: list[EvidenceGap] = []
+    seen_fields: set[str] = set()
+    for gap in gaps:
+        if gap.field in seen_fields:
+            continue
+        if gap.field in FACT_FIELDS and not _field_applicable(gap.field, fact.get("primitive")):
+            continue
+        seen_fields.add(gap.field)
+        clean_gaps.append(gap)
+    return fact, filtered, clean_gaps, dropped
 
 
 # ---------------------------------------------------------------------------
@@ -295,6 +534,16 @@ def _extract_json(text: str) -> Optional[dict]:
     return None
 
 
+def _normalize_field_evidence(data: dict[str, Any]) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for field_name, value in (data or {}).items():
+        if isinstance(value, str):
+            out[field_name] = [value]
+        elif isinstance(value, list):
+            out[field_name] = [str(v) for v in value if v]
+    return out
+
+
 def _scope_file_line(args: dict[str, Any], ticket: Any) -> tuple[str, int, int]:
     file = str(args.get("file") or _get(ticket, "file") or "")
     line = int(args.get("line") or _get(ticket, "line") or 1)
@@ -302,13 +551,7 @@ def _scope_file_line(args: dict[str, Any], ticket: Any) -> tuple[str, int, int]:
     return file, max(1, line - radius), line + radius
 
 
-def _make_unit(
-    evidence_id: str,
-    gap: EvidenceGap,
-    observation: str,
-    ticket: Any,
-    source_tool: str,
-) -> EvidenceUnit:
+def _make_unit(evidence_id: str, gap: EvidenceGap, observation: str, ticket: Any, source_tool: str) -> EvidenceUnit:
     file, start, end = _scope_file_line(gap.args, ticket)
     first = next((ln.strip() for ln in observation.splitlines() if ln.strip()), "(no output)")
     return EvidenceUnit(
@@ -323,43 +566,6 @@ def _make_unit(
         supports=[gap.field] if gap.field else [],
         confidence=0.6,
     )
-
-
-def _normalize_field_evidence(data: dict[str, Any]) -> dict[str, list[str]]:
-    out: dict[str, list[str]] = {}
-    for field_name, value in (data or {}).items():
-        if isinstance(value, str):
-            out[field_name] = [value]
-        elif isinstance(value, list):
-            out[field_name] = [str(v) for v in value if v]
-    return out
-
-
-def _validate_fact(
-    fact: dict[str, Any],
-    field_evidence: dict[str, list[str]],
-    evidence_by_id: dict[str, EvidenceUnit],
-) -> list[EvidenceGap]:
-    """Return gaps for non-null fields without supporting evidence."""
-    gaps: list[EvidenceGap] = []
-    for field_name in FACT_FIELDS:
-        value = fact.get(field_name)
-        if value is None or value == "":
-            continue
-        ids = field_evidence.get(field_name) or []
-        supports = False
-        for evidence_id in ids:
-            unit = evidence_by_id.get(evidence_id)
-            if unit is not None and (field_name in unit.supports or not unit.supports):
-                supports = True
-                break
-        if not supports:
-            gaps.append(EvidenceGap(
-                field=field_name,
-                gap_type="field_not_visible",
-                why=f"{field_name} is set but no evidence unit supports it",
-            ))
-    return gaps
 
 
 # ---------------------------------------------------------------------------
@@ -377,7 +583,6 @@ def run_s0(
     max_tool_calls: int = 8,
     repository_map: Optional[RepoMap] = None,
 ) -> S0Result:
-    """Run the minimal evidence-induction loop for one ticket."""
     box = Toolbox(repo_root, max_calls=max_tool_calls)
     repo_map = repository_map or RepoMap(repo_root)
 
@@ -407,26 +612,26 @@ def run_s0(
         "config_keys": repo_map.config_keys(),
     }
     evidence.append(EvidenceUnit(
-        evidence_id="ev_1",
-        kind="structural",
+        evidence_id="ev_1", kind="structural",
         summary="repository map and config index",
-        file_path=str(file_rel),
-        start_line=1,
-        end_line=1,
+        file_path=str(file_rel), start_line=1, end_line=1,
         raw_code=json.dumps(map_context, ensure_ascii=False)[:2000],
-        source_tool="repo_map",
-        supports=[],
-        confidence=0.3,
+        source_tool="repo_map", supports=[], confidence=0.3,
     ))
 
     gaps: list[EvidenceGap] = []
     fact: dict[str, Any] = {}
     field_evidence: dict[str, list[str]] = {}
     rounds = 0
+    feedback: list[str] = []
+    attempted: set[str] = set()
+    seen_units: set[tuple[str, str, int, str]] = {
+        (u.source_tool, u.file_path, u.start_line, u.summary) for u in evidence
+    }
 
     for rounds in range(1, max_rounds + 1):
         evidence_by_id = {unit.evidence_id: unit for unit in evidence}
-        messages = build_messages(ticket, map_context, evidence)
+        messages = build_messages(ticket, map_context, evidence, feedback=feedback)
         raw = model.generate(messages)
         payload = _extract_json(raw)
         if payload is None:
@@ -437,25 +642,31 @@ def run_s0(
             return S0Result("abstain", fact, field_evidence, evidence, gaps, rounds,
                             len(box.calls), payload.get("abstain_reason") or "synthesis abstained")
 
-        fact = dict(payload.get("fact") or {})
-        field_evidence = _normalize_field_evidence(payload.get("field_evidence") or {})
-        gaps = [EvidenceGap.from_dict(g) for g in (payload.get("gaps") or []) if isinstance(g, dict)]
+        raw_fact = dict(payload.get("fact") or {})
+        raw_field_evidence = _normalize_field_evidence(payload.get("field_evidence") or {})
+        model_gaps = [EvidenceGap.from_dict(g) for g in (payload.get("gaps") or []) if isinstance(g, dict)]
 
-        # A fact with no fields and no gaps is not progress.
-        if not fact and not gaps:
+        fact, field_evidence, validation_gaps, _ = validate_fact(raw_fact, raw_field_evidence, evidence_by_id)
+        gaps = []
+        seen_gap_fields: set[str] = set()
+        for gap in model_gaps + validation_gaps:
+            if gap.field in seen_gap_fields:
+                continue
+            if gap.field in FACT_FIELDS and not _field_applicable(gap.field, fact.get("primitive")):
+                continue
+            seen_gap_fields.add(gap.field)
+            gaps.append(gap)
+
+        if not any(fact.get(f) is not None for f in FACT_FIELDS) and not gaps:
             return S0Result("abstain", fact, field_evidence, evidence, gaps, rounds,
                             len(box.calls), "empty fact and no gaps")
-
-        # Field-level evidence check adds gaps for unsupported non-null fields.
-        validation_gaps = _validate_fact(fact, field_evidence, evidence_by_id)
-        if validation_gaps:
-            gaps.extend(validation_gaps)
 
         if not gaps:
             return S0Result("accepted", fact, field_evidence, evidence, gaps, rounds,
                             len(box.calls), None)
 
-        # Execute targeted tasks for the first few gaps.
+        feedback = [f"{g.field}: {g.why}" for g in gaps][:4]
+
         new_units: list[EvidenceUnit] = []
         executed = 0
         for gap in gaps:
@@ -463,6 +674,10 @@ def run_s0(
                 break
             if not gap.tool or gap.tool not in ALLOWED_TOOLS:
                 continue
+            key = json.dumps({"field": gap.field, "tool": gap.tool, "args": gap.args}, sort_keys=True)
+            if key in attempted:
+                continue
+            attempted.add(key)
             executed += 1
             try:
                 observation = box.call(gap.tool, gap.args)
@@ -472,6 +687,10 @@ def run_s0(
                 continue
             evidence_id = f"ev_{len(evidence)}"
             unit = _make_unit(evidence_id, gap, observation, ticket, gap.tool)
+            identity = (unit.source_tool, unit.file_path, unit.start_line, unit.summary)
+            if identity in seen_units:
+                continue
+            seen_units.add(identity)
             new_units.append(unit)
             evidence.append(unit)
 
@@ -483,7 +702,13 @@ def run_s0(
                     len(box.calls), "round budget exhausted")
 
 
-def build_messages(ticket: Any, map_context: dict[str, Any], evidence: list[EvidenceUnit]) -> list[dict[str, str]]:
+def build_messages(
+    ticket: Any,
+    map_context: dict[str, Any],
+    evidence: list[EvidenceUnit],
+    *,
+    feedback: Optional[list[str]] = None,
+) -> list[dict[str, str]]:
     ticket_view = {
         "ticket_id": _get(ticket, "ticket_id"),
         "repo_id": _get(ticket, "repo_id"),
@@ -497,9 +722,11 @@ def build_messages(ticket: Any, map_context: dict[str, Any], evidence: list[Evid
     user = (
         "Ticket:\n" + json.dumps(ticket_view, ensure_ascii=False, indent=2)
         + "\n\nRepository map:\n" + json.dumps(map_context, ensure_ascii=False, indent=2)
-        + "\n\nEvidence set:\n" + json.dumps([e.to_dict() for e in evidence], ensure_ascii=False, indent=2)
-        + "\n\nSynthesize the fact or list the missing evidence gaps."
+        + "\n\nEvidence set:\n" + json.dumps([e.to_prompt_dict() for e in evidence], ensure_ascii=False, indent=2)
     )
+    if feedback:
+        user += "\n\nPrevious validation feedback (fix these or emit a gap):\n- " + "\n- ".join(feedback)
+    user += "\n\nSynthesize the fact or list the missing evidence gaps."
     return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}]
 
 

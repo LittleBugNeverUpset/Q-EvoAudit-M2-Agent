@@ -100,3 +100,41 @@ def test_repo_map_java_scope_and_config(tmp_path):
     assert "class A" in mapping.classes_for("src/A.java")[0] or mapping.classes_for("src/A.java")[0] == "A"
     assert mapping.enclosing_scope("src/A.java", 3) == "f"
     assert any("key_size" in line for line in mapping.config_keys())
+
+
+def test_normalize_fact_aliases_and_applicability():
+    from m2agent.s0 import normalize_fact
+
+    fact, errors = normalize_fact({
+        "primitive": "HS256", "mode": "HMAC", "curve": "N/A",
+        "key_size": 0, "usage": "signing",
+    })
+    assert fact["primitive"] == "HMAC"
+    assert fact["mode"] is None
+    assert fact["curve"] is None
+    assert fact["key_size"] is None
+    assert fact["usage"] is None
+    assert errors  # usage invalid
+
+    fact, errors = normalize_fact({
+        "primitive": "ECDSA", "mode": "ECDSA", "curve": "SECP256R1",
+        "key_size": 256, "usage": "Authentication_Signature",
+    })
+    assert fact["primitive"] == "ECDSA"
+    assert fact["mode"] is None
+    assert fact["curve"] == "P-256"
+    assert fact["key_size"] is None
+    assert errors == []
+
+
+def test_s0_does_not_accept_invalid_usage(tmp_path):
+    repo = _repo(tmp_path)
+    bad = json.dumps({
+        "fact": {"primitive": "ECDSA", "mode": "ECDSA", "curve": "SECP256R1",
+                 "key_size": 256, "usage": "signing"},
+        "field_evidence": {"primitive": ["ev_0"], "curve": ["ev_0"]},
+        "gaps": [],
+    })
+    result = run_s0(_ticket(), repo, DummyModel([bad]))
+    assert result.status == "abstain"
+    assert any(g.field == "usage" for g in result.gaps)
