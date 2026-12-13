@@ -209,3 +209,20 @@ def test_s0_forces_l4_usage_to_test_vector(tmp_path):
     result = run_s0(ticket, repo, DummyModel([response]))
     assert result.status == "accepted"
     assert result.fact["usage"] == "Test_Vector"
+
+
+def test_s0_requires_tool_evidence_for_unknown_primitive(tmp_path):
+    repo = _repo(tmp_path)
+    ticket = _ticket()
+    ticket["candidate"] = {"primitive": "UNKNOWN", "call": "jwt.encode",
+                           "unresolved_slots": ["algorithm"], "literal_params": {}}
+    first = json.dumps({
+        "fact": {"primitive": "UNKNOWN", "mode": None, "curve": None,
+                 "key_size": None, "usage": "Test_Vector"},
+        "field_evidence": {"primitive": ["ev_0"], "usage": ["ev_0"]},
+        "gaps": [],
+    })
+    second = json.dumps({"resolution": "Abstain", "abstain_reason": "still unknown"})
+    result = run_s0(ticket, repo, DummyModel([first, second]))
+    assert result.status == "abstain"
+    assert result.tool_calls >= 1

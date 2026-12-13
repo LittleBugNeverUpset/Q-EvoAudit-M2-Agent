@@ -747,6 +747,20 @@ def run_s0(
         model_gaps = [EvidenceGap.from_dict(g) for g in (payload.get("gaps") or []) if isinstance(g, dict)]
 
         fact, field_evidence, validation_gaps, _ = validate_fact(raw_fact, raw_field_evidence, evidence_by_id)
+        if fact.get("primitive") == "UNKNOWN":
+            ids = field_evidence.get("primitive") or []
+            backed = any(
+                evidence_by_id.get(eid) is not None
+                and evidence_by_id[eid].source_tool not in {"preview", "repo_map"}
+                for eid in ids
+            )
+            if not backed:
+                validation_gaps.append(EvidenceGap(
+                    field="primitive", gap_type="unknown_unverified",
+                    why="UNKNOWN primitive is not backed by a tool-retrieved evidence unit",
+                    tool="inspect_code_window",
+                    args={"file": _get(ticket, "file"), "line": int(_get(ticket, "line")), "radius": 25},
+                ))
         if _is_l4(ticket):
             fact["usage"] = "Test_Vector"
             field_evidence["usage"] = field_evidence.get("usage") or ["ev_0"]
@@ -782,7 +796,7 @@ def run_s0(
                 break
             if not gap.tool or gap.tool not in ALLOWED_TOOLS:
                 continue
-            if gap.tool in {"trace_symbol_def", "inspect_code_window"} and "from_file" not in gap.args:
+            if gap.tool == "trace_symbol_def" and "from_file" not in gap.args:
                 gap.args["from_file"] = _get(ticket, "file")
             if gap.tool == "inspect_code_window" and "file" not in gap.args:
                 gap.args["file"] = _get(ticket, "file")
