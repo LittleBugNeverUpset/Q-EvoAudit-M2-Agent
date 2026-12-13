@@ -174,7 +174,7 @@ class EvidenceUnit:
             "summary": self.summary,
         }
         if self.kind == "local":
-            payload["raw_code"] = self.raw_code[:1200]
+            payload["raw_code"] = self.raw_code[:4000]
         return payload
 
 
@@ -819,6 +819,13 @@ def _configure_gap(gap: EvidenceGap, ticket: Any, templates: Any,
             gap.args.setdefault("file", _get(ticket, "file"))
 
 
+_CONST_RE = re.compile(r"\b[A-Z][A-Z0-9_]{3,}\b")
+_CONST_STOP = {
+    "AES", "RSA", "DSA", "DH", "HMAC", "SHA", "CTR", "GCM", "EC", "PBE",
+    "NONE", "UTF", "TRUE", "FALSE", "NULL", "JAVA", "HTTP", "HTTPS",
+    "TLS", "SSH", "JWT", "JWS", "JWE", "JSON", "BASE64", "PKCS",
+}
+
 _NO_RESULT = {
     "(definition not found)",
     "(no call sites)",
@@ -833,6 +840,18 @@ _ALTERNATE_TOOLS = {
     "grep_repo": ["inspect_code_window"],
     "inspect_code_window": ["grep_repo"],
 }
+
+
+def _constant_symbols(text: str, limit: int = 2) -> list[str]:
+    out: list[str] = []
+    for match in _CONST_RE.finditer(text or ""):
+        name = match.group(0)
+        if name in _CONST_STOP or name in out:
+            continue
+        out.append(name)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def _alternate_tool(tool: str) -> Optional[str]:
@@ -884,6 +903,7 @@ def run_s0(
     from_file_required: bool = False,
     retry_alternate_tool: bool = False,
     require_inspect_on_required_gap: bool = False,
+    trace_constants: bool = False,
     repository_map: Optional[RepoMap] = None,
 ) -> S0Result:
     box = Toolbox(repo_root, max_calls=max_tool_calls)
@@ -1030,12 +1050,10 @@ def run_s0(
             if executed >= max_tasks_per_round:
                 break
             _configure_gap(gap, ticket, gap_task_templates, from_file_required)
-            if (require_inspect_on_required_gap and gap.tool not in {"inspect_code_window", "trace_symbol_def"}
-                    and _field_required(gap.field, fact.get("primitive"))):
-                gap.tool = "inspect_code_window"
-                gap.args = _default_task_args(gap.tool, gap, ticket)
             if not gap.tool or gap.tool not in ALLOWED_TOOLS:
                 continue
+
+            observations: list[str] = []
 
             def _execute(candidate_gap: EvidenceGap) -> bool:
                 key = json.dumps({"field": candidate_gap.field, "tool": candidate_gap.tool,
@@ -1047,6 +1065,7 @@ def run_s0(
                     observation = box.call(candidate_gap.tool, candidate_gap.args)
                 except (BudgetExceeded, ToolError) as exc:
                     observation = f"ERROR: {exc}"
+                observations.append(observation)
                 if observation.startswith("ERROR:"):
                     return False
                 if observation.strip() in _NO_RESULT:
@@ -1062,8 +1081,25 @@ def run_s0(
                 evidence.append(unit)
                 return True
 
+            inspect_required = (
+                require_inspect_on_required_gap
+                and gap.tool not in {"inspect_code_window", "trace_symbol_def"}
+                and _field_required(gap.field, fact.get("primitive")))
             executed += 1
             progressed = _execute(gap)
+
+            # At least one inspect/trace for required gaps, without replacing
+            # the model's original tool.
+            if inspect_required and executed < max_tasks_per_round:
+                inspect_gap = EvidenceGap(
+                    field=gap.field, gap_type=gap.gap_type, why=gap.why,
+                    tool="inspect_code_window",
+                    args=_default_task_args("inspect_code_window", gap, ticket))
+                executed += 1
+                inspect_progress = _execute(inspect_gap)
+                progressed = progressed or inspect_progress
+
+            # If the primary task found nothing, try one alternate tool.
             if not progressed and retry_alternate_tool and executed < max_tasks_per_round:
                 alternate = _alternate_tool(gap.tool or "")
                 if alternate:
@@ -1075,7 +1111,20 @@ def run_s0(
                     if alternate == "trace_symbol_def":
                         alt_gap.args.setdefault("from_file", _get(ticket, "file"))
                     executed += 1
-                    _execute(alt_gap)
+                    progressed = _execute(alt_gap) or progressed
+
+            # Trace ALL_CAPS constants seen in the evidence, e.g.
+            # DH_PRIVATE_KEY_MINIMUM_BIT_LENGTH or AES_CTR_BYTE_LENGTH.
+            if trace_constants and gap.field in {"key_size", "curve"}:
+                for symbol in _constant_symbols("\n".join(observations)):
+                    if executed >= max_tasks_per_round:
+                        break
+                    trace_gap = EvidenceGap(
+                        field=gap.field, gap_type=gap.gap_type, why=gap.why,
+                        tool="trace_symbol_def",
+                        args={"symbol": symbol, "from_file": _get(ticket, "file")})
+                    executed += 1
+                    _execute(trace_gap)
 
         if not new_units:
             return _result("abstain", "no new evidence could be collected")

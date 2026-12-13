@@ -64,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     from_file_required = bool(s2_cfg.get("from_file_required", False))
     retry_alternate_tool = bool(s2_cfg.get("retry_alternate_tool", False))
     require_inspect = bool(s2_cfg.get("require_inspect_on_required_gap", False))
+    trace_constants = bool(s2_cfg.get("trace_constants", False))
 
     tickets = _load(Path(args.tickets))
     if args.limit:
@@ -108,6 +109,7 @@ def main(argv: list[str] | None = None) -> int:
                     from_file_required=from_file_required,
                     retry_alternate_tool=retry_alternate_tool,
                     require_inspect_on_required_gap=require_inspect,
+                    trace_constants=trace_constants,
                     repository_map=repo_map,
                 )
             except (ModelError, RuntimeError, OSError) as exc:
@@ -134,7 +136,8 @@ def main(argv: list[str] | None = None) -> int:
                                "max_tasks_per_round": max_tasks,
                                "from_file_required": from_file_required,
                                "retry_alternate_tool": retry_alternate_tool,
-                               "require_inspect_on_required_gap": require_inspect},
+                               "require_inspect_on_required_gap": require_inspect,
+                               "trace_constants": trace_constants},
                "errors": errors,
                "elapsed_s": round(time.monotonic() - started, 2), "out": str(out)}
     print(json.dumps(summary, ensure_ascii=False, indent=2))

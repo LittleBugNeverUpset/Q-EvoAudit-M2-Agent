@@ -489,8 +489,43 @@ def test_retry_alternate_and_required_inspect(tmp_path):
     assert retried.tool_calls == 2
     assert any(e.source_tool == "inspect_code_window" for e in retried.evidence)
 
+    (repo / "config" / "app.yaml").write_text("curve: P-256\n", encoding="utf-8")
     forced = run_s0(ticket, repo, DummyModel([first, second]),
-                    max_tasks_per_round=1,
+                    max_tasks_per_round=2,
                     require_inspect_on_required_gap=True)
-    assert forced.tool_calls == 1
+    assert forced.tool_calls == 2
+    assert any(e.source_tool == "lookup_config" for e in forced.evidence)
     assert any(e.source_tool == "inspect_code_window" for e in forced.evidence)
+
+
+def test_prompt_keeps_late_evidence_lines_and_traces_constants(tmp_path):
+    from m2agent.s0 import EvidenceUnit
+
+    unit = EvidenceUnit("ev_x", "local", "x", "A.java", 1, 1,
+                        "x" * 1211 + "4096", "inspect_code_window")
+    assert "4096" in unit.to_prompt_dict()["raw_code"]
+
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "A.java").write_text(
+        "class A {\n"
+        "  static final int KEY_BITS = 1536;\n"
+        "  void f() { KeyPairGenerator.getInstance(\"DH\"); }\n"
+        "}\n",
+        encoding="utf-8")
+    ticket = _ticket()
+    ticket["file"] = "src/A.java"
+    ticket["candidate"] = {"primitive": "DH", "call": "KeyPairGenerator.getInstance",
+                           "unresolved_slots": ["key_size"], "literal_params": {}}
+    first = json.dumps({
+        "fact": {"primitive": "DH", "mode": None, "curve": None, "key_size": None},
+        "field_evidence": {"primitive": ["ev_0"]},
+        "gaps": [{"field": "key_size", "gap_type": "missing_value",
+                  "tool": "inspect_code_window",
+                  "args": {"file": "src/A.java", "line": 3, "radius": 25}}],
+    })
+    second = json.dumps({"resolution": "Abstain", "abstain_reason": "done"})
+    result = run_s0(ticket, repo, DummyModel([first, second]),
+                    max_tasks_per_round=3, trace_constants=True)
+    assert any(e.source_tool == "trace_symbol_def" for e in result.evidence)
+    assert any("1536" in e.raw_code for e in result.evidence)
