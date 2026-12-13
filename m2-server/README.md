@@ -220,7 +220,8 @@ gap 定向工具任务 → EvidenceUnit → 从头重合成 → 字段级证据�
 当前状态：v6 40 条 dev smoke 为 22 接受/18 弃权；crypto fact 17/22（77%），
 usage 13/22（59%）。**D5.5.1 已完成**：S0 输出 `crypto_fact + usage_candidates`，
 旧 `fact.usage` 只转候选；非 L4 的 `usage_resolution` 暂为 `pending`。
-D5.5.2 接 UsageResolver 后才会产生可评估的 usage；见
+D5.5.2 已实现 `m2agent/usage_policy.py`（10 级规则 + 候选投票），但尚未接进
+`run_s0`；D5.5.3 集成后才会产生可评估的 usage。见
 [W4-S0-v7-usage-plan.md](../../docs/plans/W4-S0-v7-usage-plan.md)。
 
 ```bash
