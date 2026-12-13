@@ -1,0 +1,102 @@
+import json
+from pathlib import Path
+
+from m2agent.models import DummyModel
+from m2agent.s0 import RepoMap, run_s0
+
+
+def _repo(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "A.java").write_text(
+        "class A {\n"
+        "  void f() throws Exception {\n"
+        '    Cipher.getInstance("AES/GCM/NoPadding");\n'
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "app.yaml").write_text("crypto:\n  key_size: 256\n", encoding="utf-8")
+    return tmp_path
+
+
+def _ticket():
+    return {
+        "ticket_id": "T-2026-999999",
+        "repo_id": "demo",
+        "file": "src/A.java",
+        "line": 3,
+        "language": "java",
+        "difficulty": "L1_Direct",
+        "l4_subtype": None,
+        "candidate": {"primitive": "AES", "call": "Cipher.getInstance",
+                      "unresolved_slots": ["usage"], "literal_params": {}},
+    }
+
+
+def _resp1():
+    return json.dumps({
+        "fact": {"primitive": "AES", "mode": "GCM", "key_size": 256, "usage": "Unknown"},
+        "field_evidence": {"primitive": ["ev_0"], "mode": ["ev_0"], "key_size": ["ev_0"]},
+        "gaps": [{"field": "usage", "gap_type": "missing_caller",
+                  "why": "caller not in evidence", "tool": "find_calls",
+                  "args": {"symbol": "Cipher.getInstance"}}],
+    })
+
+
+def _resp2():
+    return json.dumps({
+        "fact": {"primitive": "AES", "mode": "GCM", "key_size": 256,
+                 "usage": "Data_At_Rest_Encryption"},
+        "field_evidence": {"primitive": ["ev_0"], "mode": ["ev_0"],
+                            "key_size": ["ev_0"], "usage": ["ev_2"]},
+        "gaps": [],
+    })
+
+
+def test_s0_accepts_after_gap_closure(tmp_path):
+    repo = _repo(tmp_path)
+    result = run_s0(_ticket(), repo, DummyModel([_resp1(), _resp2()]))
+    assert result.status == "accepted"
+    assert result.fact["usage"] == "Data_At_Rest_Encryption"
+    assert result.rounds == 2
+    assert result.tool_calls == 1
+    assert any(unit.source_tool == "find_calls" for unit in result.evidence)
+    assert result.evidence[-1].supports == ["usage"]
+
+
+def test_s0_explicit_abstain(tmp_path):
+    repo = _repo(tmp_path)
+    abstain = json.dumps({"resolution": "Abstain", "abstain_reason": "dynamic usage"})
+    result = run_s0(_ticket(), repo, DummyModel([abstain]))
+    assert result.status == "abstain"
+    assert result.reason == "dynamic usage"
+
+
+def test_s0_abstains_when_no_new_evidence(tmp_path):
+    repo = _repo(tmp_path)
+    resp = json.dumps({
+        "fact": {"primitive": "AES", "usage": "Unknown"},
+        "field_evidence": {"primitive": ["ev_0"]},
+        "gaps": [{"field": "usage", "gap_type": "missing_caller",
+                  "tool": "inspect_code_window",
+                  "args": {"file": "missing.java", "line": 1}}],
+    })
+    result = run_s0(_ticket(), repo, DummyModel([resp]))
+    assert result.status == "abstain"
+    assert "no new evidence" in (result.reason or "")
+
+
+def test_s0_invalid_json_abstains(tmp_path):
+    repo = _repo(tmp_path)
+    result = run_s0(_ticket(), repo, DummyModel(["not json"]))
+    assert result.status == "abstain"
+    assert "invalid JSON" in (result.reason or "")
+
+
+def test_repo_map_java_scope_and_config(tmp_path):
+    repo = _repo(tmp_path)
+    mapping = RepoMap(repo)
+    assert "class A" in mapping.classes_for("src/A.java")[0] or mapping.classes_for("src/A.java")[0] == "A"
+    assert mapping.enclosing_scope("src/A.java", 3) == "f"
+    assert any("key_size" in line for line in mapping.config_keys())

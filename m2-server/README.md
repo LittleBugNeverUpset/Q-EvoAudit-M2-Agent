@@ -212,6 +212,24 @@ VARIANT=w3_prompt_card bash scripts/run_rsi_w3.sh   # W2 失败复现
 `--no-policy` 可关闭 guard（B0）。完整流程见
 [E17](../experiments/E17-w3-policy.md)。
 
+## 5.4 W4：S0 最小证据归纳循环
+
+W4 的 S0 原型：E0（候选窗口 + 仓库 map）→ synthesis 输出 fact/field_evidence/gaps →
+gap 定向工具任务 → EvidenceUnit → 从头重合成 → 字段级证据接受。先跑 10 条 smoke，
+不要在服务器上直接全量。
+
+```bash
+cd m2-server
+bash scripts/run_s0_smoke.sh
+# 可选：LIMIT=10 MODEL=qwen2.5-coder:14b CONSTRUCTOR_MODEL=qwen2.5-coder:7b
+```
+
+输出：`../results/m4_w4_s0_smoke/{results.jsonl,summary.json,meta.txt}`。
+看 `status`、`rounds`、`tool_calls`、`gaps`、`evidence`。
+
+代码：`m2agent/s0.py`（RepoMap/EvidenceUnit/EvidenceGap/run_s0）、
+`m2agent/s0_cli.py`；测试 `tests/test_s0.py`。
+
 ## 6. Trace 输出
 
 ```json
