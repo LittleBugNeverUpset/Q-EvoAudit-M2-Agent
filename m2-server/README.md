@@ -241,6 +241,12 @@ CONFIG=data/w4_candidate_configs/scaffold_s0_crypto_error_jwt.json \
 TICKETS=data/tickets_w4_smoke40_jwt.jsonl \
 RUN_BASE=m4_w4_d65_s0_crypto_jwt REPS=2 \
   bash scripts/run_s0_candidate.sh
+
+# D7 强候选（示例；需先跑 v9 baseline）
+CONFIG=data/w4_candidate_configs_d7/scaffold_s2_gap_unclosed_general.json \
+TICKETS=data/tickets_w4_smoke40_general.jsonl \
+RUN_BASE=m4_w4_d7_s2_gap_general REPS=2 \
+  bash scripts/run_s0_candidate.sh
 ```
 
 输出：`../results/<RUN>/{results.jsonl,summary.json,meta.txt}`。
