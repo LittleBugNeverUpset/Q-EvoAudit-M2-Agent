@@ -169,7 +169,7 @@ def test_s0_accepts_hmac_without_key_size(tmp_path):
                            "unresolved_slots": ["digestmod"], "literal_params": {}}
     response = json.dumps({
         "fact": {"primitive": "HMAC", "mode": None, "curve": None,
-                 "key_size": None, "usage": "Authentication_Signature"},
+                 "key_size": None, "usage": "Test_Vector"},
         "field_evidence": {"primitive": ["ev_0"], "usage": ["ev_0"]},
         "gaps": [],
     })
@@ -226,3 +226,40 @@ def test_s0_requires_tool_evidence_for_unknown_primitive(tmp_path):
     result = run_s0(ticket, repo, DummyModel([first, second]))
     assert result.status == "abstain"
     assert result.tool_calls >= 1
+
+
+def test_s0_requires_tool_evidence_for_usage(tmp_path):
+    repo = _repo(tmp_path)
+    first = json.dumps({
+        "fact": {"primitive": "AES", "mode": "GCM", "key_size": 256,
+                 "usage": "Data_At_Rest_Encryption"},
+        "field_evidence": {"primitive": ["ev_0"], "mode": ["ev_0"],
+                            "key_size": ["ev_0"], "usage": ["ev_0"]},
+        "gaps": [],
+    })
+    second = json.dumps({"resolution": "Abstain", "abstain_reason": "no caller"})
+    result = run_s0(_ticket(), repo, DummyModel([first, second]))
+    assert result.status == "abstain"
+    assert result.tool_calls >= 1
+
+
+def test_normalize_hmac_mode_and_ml_parameter_set():
+    from m2agent.s0 import normalize_fact, seed_fact
+
+    fact, errors = normalize_fact({
+        "primitive": "HMAC", "mode": "HMAC-SHA-512", "key_size": 48,
+        "usage": "Test_Vector",
+    })
+    assert fact["mode"] == "HMAC-SHA512"
+    assert errors == []
+
+    fact, errors = normalize_fact({
+        "primitive": "ML-DSA", "mode": None, "usage": "Authentication_Signature",
+    })
+    assert any("mode" in e for e in errors)
+
+    ticket = _ticket()
+    ticket["candidate"] = {"primitive": "ML-KEM", "call": "ml_kem_decaps",
+                           "unresolved_slots": [],
+                           "literal_params": {"parameter_set": 768}}
+    assert seed_fact(ticket)["mode"] == "ML-KEM-768"

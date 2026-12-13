@@ -360,7 +360,10 @@ def _clean_mode(value: Any, primitive: Optional[str]) -> Optional[str]:
         return None
     if primitive == "HMAC":
         if low.startswith("hmac-"):
-            return text.upper()
+            suffix = text[5:].replace("-", "").upper()
+            return f"HMAC-{suffix}"
+        if low in {"hs256", "hs384", "hs512"}:
+            return f"HMAC-{low[2:].upper()}"
         if low in {"sha1", "sha256", "sha384", "sha512", "md5", "sha-1", "sha-256",
                    "sha-384", "sha-512"}:
             return f"HMAC-{text.upper().replace('-', '')}"
@@ -422,6 +425,8 @@ def _field_required(field_name: str, primitive: Optional[str]) -> bool:
         return primitive in SIZE_REQUIRED
     if field_name == "curve":
         return primitive in CURVE_REQUIRED
+    if field_name == "mode":
+        return primitive in {"ML-KEM", "ML-DSA", "SLH-DSA"}
     return False
 
 
@@ -443,6 +448,17 @@ def seed_fact(ticket: Any) -> dict[str, Any]:
         raw["mode"] = literals.get("mode") or literals.get("transformation")
         raw["key_size"] = literals.get("key_size") or literals.get("bits")
         raw["curve"] = literals.get("curve")
+        algorithm = literals.get("algorithm")
+        if isinstance(algorithm, str) and algorithm.upper() in {"HS256", "HS384", "HS512"}:
+            raw["mode"] = algorithm
+        parameter_set = literals.get("parameter_set")
+        if parameter_set is not None and raw.get("primitive") in {"ML-KEM", "ML-DSA", "SLH-DSA"}:
+            prefix = str(raw["primitive"])
+            ps = str(parameter_set).upper()
+            if ps.startswith(prefix):
+                raw["mode"] = ps
+            else:
+                raw["mode"] = f"{prefix}-{ps}"
         transformation = literals.get("transformation")
         if isinstance(transformation, str) and "/" in transformation:
             parts = transformation.split("/")
@@ -506,6 +522,8 @@ def normalize_fact(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
         errors.append(f"key_size is required for {primitive}")
     if primitive in CURVE_REQUIRED and curve is None:
         errors.append(f"curve is required for {primitive}")
+    if primitive in {"ML-KEM", "ML-DSA", "SLH-DSA"} and mode is None:
+        errors.append(f"mode is required for {primitive}")
     return fact, errors
 
 
@@ -765,6 +783,23 @@ def run_s0(
             fact["usage"] = "Test_Vector"
             field_evidence["usage"] = field_evidence.get("usage") or ["ev_0"]
             validation_gaps = [g for g in validation_gaps if g.field != "usage"]
+        elif fact.get("usage") not in {None, "Test_Vector"}:
+            usage_ids = field_evidence.get("usage") or []
+            backed = any(
+                evidence_by_id.get(eid) is not None
+                and evidence_by_id[eid].source_tool not in {"preview", "repo_map"}
+                for eid in usage_ids
+            )
+            if not backed:
+                candidate = _get(ticket, "candidate", {}) or {}
+                call = candidate.get("call") if isinstance(candidate, dict) else None
+                validation_gaps.append(EvidenceGap(
+                    field="usage", gap_type="usage_unverified",
+                    why="usage is set but not backed by a tool-retrieved evidence unit",
+                    tool="find_calls" if call else "inspect_code_window",
+                    args={"symbol": call} if call else
+                         {"file": _get(ticket, "file"), "line": int(_get(ticket, "line")), "radius": 25},
+                ))
         gaps = []
         seen_gap_fields: set[str] = set()
         for gap in model_gaps + validation_gaps + plan_required_gaps(fact, ticket):
