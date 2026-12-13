@@ -10,6 +10,7 @@ RUN=${RUN:-m4_w4_s0_smoke}
 BASE_URL=${BASE_URL:-http://localhost:11434}
 CONSTRUCTOR_MODEL=${CONSTRUCTOR_MODEL:-}
 SCAFFOLD_CONFIG=${SCAFFOLD_CONFIG:-}
+NUM_CTX=${NUM_CTX:-8192}
 OUT=${OUT:-../results/$RUN/results.jsonl}
 RUN_DIR=$(dirname "$OUT")
 mkdir -p "$RUN_DIR"
@@ -22,12 +23,13 @@ mkdir -p "$RUN_DIR"
   echo "tickets: $TICKETS"
   echo "limit: $LIMIT"
   echo "scaffold_config: ${SCAFFOLD_CONFIG:-none}"
+  echo "num_ctx: $NUM_CTX"
   echo "backend: ollama"
 } > "$RUN_DIR/meta.txt"
 
 ARGS=(--tickets "$TICKETS" --repo-root repos --out "$OUT"
       --backend ollama --base-url "$BASE_URL" --model "$MODEL"
-      --limit "$LIMIT")
+      --limit "$LIMIT" --num-ctx "$NUM_CTX")
 if [ -n "$SCAFFOLD_CONFIG" ]; then
   ARGS+=(--scaffold-config "$SCAFFOLD_CONFIG")
 fi

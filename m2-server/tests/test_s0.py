@@ -529,3 +529,11 @@ def test_prompt_keeps_late_evidence_lines_and_traces_constants(tmp_path):
                     max_tasks_per_round=3, trace_constants=True)
     assert any(e.source_tool == "trace_symbol_def" for e in result.evidence)
     assert any("1536" in e.raw_code for e in result.evidence)
+
+
+def test_call_evidence_includes_raw_code(tmp_path):
+    from m2agent.s0 import EvidenceUnit
+
+    unit = EvidenceUnit("ev_c", "call", "caller", "A.java", 1, 1,
+                        "line1\nline2", "find_calls")
+    assert "line1" in unit.to_prompt_dict()["raw_code"]

@@ -173,7 +173,7 @@ class EvidenceUnit:
             "supports": list(self.supports),
             "summary": self.summary,
         }
-        if self.kind == "local":
+        if self.kind in {"local", "call"}:
             payload["raw_code"] = self.raw_code[:4000]
         return payload
 
@@ -878,7 +878,7 @@ def _make_unit(evidence_id: str, gap: EvidenceGap, observation: str, ticket: Any
         file_path=file,
         start_line=start,
         end_line=end,
-        raw_code=observation[:2000],
+        raw_code=observation[:6000],
         source_tool=source_tool,
         supports=[gap.field] if gap.field else [],
         confidence=0.6,

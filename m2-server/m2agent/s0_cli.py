@@ -47,6 +47,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-tasks-per-round", type=int, default=None)
     ap.add_argument("--scaffold-config", default=None,
                     help="resolved scaffold JSON; S0/S2 keys configure the loop")
+    ap.add_argument("--num-ctx", type=int, default=8192,
+                    help="Ollama context window (num_ctx)")
     args = ap.parse_args(argv)
 
     config = {}
@@ -71,9 +73,10 @@ def main(argv: list[str] | None = None) -> int:
         tickets = tickets[: args.limit]
 
     if args.backend == "ollama":
-        model = OllamaModel(base_url=args.base_url or "http://localhost:11434", model=args.model)
+        model = OllamaModel(base_url=args.base_url or "http://localhost:11434",
+                            model=args.model, num_ctx=args.num_ctx)
         constructor = (OllamaModel(base_url=args.base_url or "http://localhost:11434",
-                                   model=args.constructor_model)
+                                   model=args.constructor_model, num_ctx=args.num_ctx)
                        if args.constructor_model else None)
     else:
         model = OpenAICompatModel(base_url=args.base_url or "http://localhost:8000/v1", model=args.model)
@@ -131,6 +134,7 @@ def main(argv: list[str] | None = None) -> int:
                "usage_resolution": dict(usage_counts),
                "resolution_status": dict(resolution_counts),
                "scaffold_config": args.scaffold_config,
+               "num_ctx": args.num_ctx,
                "loop_config": {"max_rounds": max_rounds,
                                "max_tool_calls": max_tool_calls,
                                "max_tasks_per_round": max_tasks,

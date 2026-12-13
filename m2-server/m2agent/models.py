@@ -143,6 +143,7 @@ class OllamaModel:
         *,
         temperature: float = 0.0,
         max_tokens: int = 2048,
+        num_ctx: int = 8192,
         timeout: int = 180,
         model_hash: Optional[str] = None,
         quant: Optional[str] = None,
@@ -151,6 +152,7 @@ class OllamaModel:
         self.model = model
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self.num_ctx = num_ctx
         self.timeout = timeout
         self.info = _model_info(model, "ollama", model_hash=model_hash, quant=quant)
         if model_hash is None:
@@ -176,7 +178,11 @@ class OllamaModel:
             "messages": messages,
             "stream": False,
             "format": "json",
-            "options": {"temperature": self.temperature, "num_predict": self.max_tokens},
+            "options": {
+                "temperature": self.temperature,
+                "num_predict": self.max_tokens,
+                "num_ctx": self.num_ctx,
+            },
         }
         response = requests.post(url, json=body, timeout=self.timeout)
         if response.status_code >= 400:
