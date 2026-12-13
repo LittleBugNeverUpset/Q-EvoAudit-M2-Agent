@@ -220,11 +220,11 @@ gap 定向工具任务 → EvidenceUnit → 从头重合成 → 字段级证据�
 当前状态：v6 40 条 dev smoke 为 22 接受/18 弃权；crypto fact 17/22（77%），
 usage 13/22（59%）。**D5.5.1 已完成**：S0 输出 `crypto_fact + usage_candidates`，
 旧 `fact.usage` 只转候选；非 L4 的 `usage_resolution` 暂为 `pending`。
-D5.5.2–D5.5.6 已完成：`m2agent/usage_policy.py` 已接进 `run_s0`。v7 40 条：
-crypto 16/20（80%）、usage 12/20（60%）、full 10/20、over 3、L4 0/6；
-已修 JOSE/PQC/applet 规则，待 v8 重跑。`resolution_status` 区分
-resolved / manual_review / abstain。见
-[W4-S0-v7-usage-plan.md](../../docs/plans/W4-S0-v7-usage-plan.md)。
+D5.5.1–D5.5.7 已完成：`m2agent/usage_policy.py` 已接进 `run_s0`。
+**v8 40 条过门**：accepted 20、resolved 18、crypto 18/20（90%）、
+usage 18/20（90%）、full 16/20（80%）、over 1、L4 FP 0/6、coverage 63%。
+`resolution_status` 区分 resolved / manual_review / abstain。下一步 D6
+memory/scaffold。见 [W4-S0-v7-usage-plan.md](../../docs/plans/W4-S0-v7-usage-plan.md)。
 
 ```bash
 cd m2-server
