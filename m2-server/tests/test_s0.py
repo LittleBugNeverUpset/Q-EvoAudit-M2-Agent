@@ -263,3 +263,28 @@ def test_normalize_hmac_mode_and_ml_parameter_set():
                            "unresolved_slots": [],
                            "literal_params": {"parameter_set": 768}}
     assert seed_fact(ticket)["mode"] == "ML-KEM-768"
+
+
+def test_hs_alias_and_pqc_mode_gap(tmp_path):
+    from m2agent.s0 import normalize_fact
+
+    fact, errors = normalize_fact({
+        "primitive": "HMAC", "mode": "HS256",
+        "usage": "Test_Vector",
+    })
+    assert fact["mode"] == "HMAC-SHA256"
+    assert errors == []
+
+    ticket = _ticket()
+    ticket["candidate"] = {"primitive": "ML-DSA", "call": "mldsa.sign",
+                           "unresolved_slots": [], "literal_params": {}}
+    response = json.dumps({
+        "fact": {"primitive": "ML-DSA", "mode": None, "curve": None,
+                 "key_size": None, "usage": "Authentication_Signature"},
+        "field_evidence": {"primitive": ["ev_0"], "usage": ["ev_0"]},
+        "gaps": [],
+    })
+    second = json.dumps({"resolution": "Abstain", "abstain_reason": "no parameter set"})
+    result = run_s0(ticket, _repo(tmp_path), DummyModel([response, second]))
+    assert result.status == "abstain"
+    assert any(g.field == "mode" for g in result.gaps)

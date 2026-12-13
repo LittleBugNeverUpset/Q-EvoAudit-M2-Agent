@@ -363,7 +363,7 @@ def _clean_mode(value: Any, primitive: Optional[str]) -> Optional[str]:
             suffix = text[5:].replace("-", "").upper()
             return f"HMAC-{suffix}"
         if low in {"hs256", "hs384", "hs512"}:
-            return f"HMAC-{low[2:].upper()}"
+            return f"HMAC-SHA{low[2:].upper()}"
         if low in {"sha1", "sha256", "sha384", "sha512", "md5", "sha-1", "sha-256",
                    "sha-384", "sha-512"}:
             return f"HMAC-{text.upper().replace('-', '')}"
@@ -414,7 +414,8 @@ def _field_applicable(field_name: str, primitive: Optional[str]) -> bool:
     if field_name == "key_size":
         return primitive in SIZE_REQUIRED or primitive == "HMAC"
     if field_name == "mode":
-        return primitive in {"AES", "RSA", "HMAC", "ChaCha20", "DSA", "DH"}
+        return primitive in {"AES", "RSA", "HMAC", "ChaCha20", "DSA", "DH",
+                             "ML-KEM", "ML-DSA", "SLH-DSA"}
     return True
 
 
