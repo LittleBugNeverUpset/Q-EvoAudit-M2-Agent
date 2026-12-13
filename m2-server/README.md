@@ -259,6 +259,12 @@ CONFIG=data/w4_candidate_configs_d9/scaffold_s2_gap_unclosed_general.json \
 TICKETS=data/tickets_w4_smoke40_general.jsonl \
 RUN_BASE=m4_w4_d9_s2_gap_general REPS=2 \
   bash scripts/run_s0_candidate.sh
+
+# D10 递归常量候选（需先跑 v12 baseline）
+CONFIG=data/w4_candidate_configs_d10/scaffold_s2_gap_unclosed_general.json \
+TICKETS=data/tickets_w4_smoke40_general.jsonl \
+RUN_BASE=m4_w4_d10_s2_gap_general REPS=2 \
+  bash scripts/run_s0_candidate.sh
 ```
 
 输出：`../results/<RUN>/{results.jsonl,summary.json,meta.txt}`。
