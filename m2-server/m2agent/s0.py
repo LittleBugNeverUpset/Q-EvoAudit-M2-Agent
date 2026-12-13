@@ -842,16 +842,23 @@ _ALTERNATE_TOOLS = {
 }
 
 
-def _constant_symbols(text: str, limit: int = 2) -> list[str]:
-    out: list[str] = []
-    for match in _CONST_RE.finditer(text or ""):
+def _constant_symbols(text: str, field: str = "", limit: int = 2) -> list[str]:
+    """Pick constants likely to carry the missing field, not just the first ones."""
+    keywords = {
+        "key_size": ("BIT", "SIZE", "LEN", "LENGTH", "KEY", "STRENGTH"),
+        "curve": ("CURVE", "SECP", "ECC", "EC", "PARAM"),
+    }.get(field, ())
+    seen: list[str] = []
+    scored: list[tuple[int, int, str]] = []
+    for pos, match in enumerate(_CONST_RE.finditer(text or "")):
         name = match.group(0)
-        if name in _CONST_STOP or name in out:
+        if name in _CONST_STOP or name in seen:
             continue
-        out.append(name)
-        if len(out) >= limit:
-            break
-    return out
+        seen.append(name)
+        score = sum(1 for kw in keywords if kw in name)
+        scored.append((-score, pos, name))
+    scored.sort()
+    return [name for _, _, name in scored[:limit]]
 
 
 def _alternate_tool(tool: str) -> Optional[str]:
@@ -1116,7 +1123,7 @@ def run_s0(
             # Trace ALL_CAPS constants seen in the evidence, e.g.
             # DH_PRIVATE_KEY_MINIMUM_BIT_LENGTH or AES_CTR_BYTE_LENGTH.
             if trace_constants and gap.field in {"key_size", "curve"}:
-                for symbol in _constant_symbols("\n".join(observations)):
+                for symbol in _constant_symbols("\n".join(observations), field=gap.field):
                     if executed >= max_tasks_per_round:
                         break
                     trace_gap = EvidenceGap(

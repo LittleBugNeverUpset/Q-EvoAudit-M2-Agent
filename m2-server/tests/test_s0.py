@@ -537,3 +537,13 @@ def test_call_evidence_includes_raw_code(tmp_path):
     unit = EvidenceUnit("ev_c", "call", "caller", "A.java", 1, 1,
                         "line1\nline2", "find_calls")
     assert "line1" in unit.to_prompt_dict()["raw_code"]
+
+
+def test_constant_symbols_prefer_field_keywords():
+    from m2agent.s0 import _constant_symbols
+
+    text = ("DSA_SIGNATURE_ALGORITHM = \"NONEwithDSA\"\n"
+            "DSA_RAW_DATA_LENGTH_BYTES = 20\n"
+            "DH_PRIVATE_KEY_MINIMUM_BIT_LENGTH = 1536\n")
+    symbols = _constant_symbols(text, field="key_size", limit=2)
+    assert "DH_PRIVATE_KEY_MINIMUM_BIT_LENGTH" in symbols
