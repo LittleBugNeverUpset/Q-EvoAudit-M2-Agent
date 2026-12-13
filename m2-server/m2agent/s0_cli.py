@@ -58,9 +58,12 @@ def main(argv: list[str] | None = None) -> int:
     max_tool_calls = (args.max_tool_calls if args.max_tool_calls is not None
                       else int(s0_cfg.get("max_tool_calls", 8)))
     max_tasks = (args.max_tasks_per_round if args.max_tasks_per_round is not None
-                 else int(s0_cfg.get("max_tasks_per_round", 2)))
+                 else int(s2_cfg.get("max_tasks")
+                          or s0_cfg.get("max_tasks_per_round", 2)))
     gap_templates = s0_cfg.get("gap_task_templates") or s2_cfg.get("task_templates")
     from_file_required = bool(s2_cfg.get("from_file_required", False))
+    retry_alternate_tool = bool(s2_cfg.get("retry_alternate_tool", False))
+    require_inspect = bool(s2_cfg.get("require_inspect_on_required_gap", False))
 
     tickets = _load(Path(args.tickets))
     if args.limit:
@@ -103,6 +106,8 @@ def main(argv: list[str] | None = None) -> int:
                     max_tasks_per_round=max_tasks,
                     gap_task_templates=gap_templates,
                     from_file_required=from_file_required,
+                    retry_alternate_tool=retry_alternate_tool,
+                    require_inspect_on_required_gap=require_inspect,
                     repository_map=repo_map,
                 )
             except (ModelError, RuntimeError, OSError) as exc:
@@ -127,7 +132,9 @@ def main(argv: list[str] | None = None) -> int:
                "loop_config": {"max_rounds": max_rounds,
                                "max_tool_calls": max_tool_calls,
                                "max_tasks_per_round": max_tasks,
-                               "from_file_required": from_file_required},
+                               "from_file_required": from_file_required,
+                               "retry_alternate_tool": retry_alternate_tool,
+                               "require_inspect_on_required_gap": require_inspect},
                "errors": errors,
                "elapsed_s": round(time.monotonic() - started, 2), "out": str(out)}
     print(json.dumps(summary, ensure_ascii=False, indent=2))

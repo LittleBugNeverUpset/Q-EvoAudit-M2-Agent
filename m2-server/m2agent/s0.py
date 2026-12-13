@@ -819,6 +819,29 @@ def _configure_gap(gap: EvidenceGap, ticket: Any, templates: Any,
             gap.args.setdefault("file", _get(ticket, "file"))
 
 
+_NO_RESULT = {
+    "(definition not found)",
+    "(no call sites)",
+    "(config key not found)",
+    "(no hits)",
+}
+
+_ALTERNATE_TOOLS = {
+    "lookup_config": ["inspect_code_window", "trace_symbol_def"],
+    "find_calls": ["inspect_code_window"],
+    "trace_symbol_def": ["inspect_code_window"],
+    "grep_repo": ["inspect_code_window"],
+    "inspect_code_window": ["grep_repo"],
+}
+
+
+def _alternate_tool(tool: str) -> Optional[str]:
+    for candidate in _ALTERNATE_TOOLS.get(tool, []):
+        if candidate in ALLOWED_TOOLS:
+            return candidate
+    return None
+
+
 def _scope_file_line(args: dict[str, Any], ticket: Any) -> tuple[str, int, int]:
     file = str(args.get("file") or _get(ticket, "file") or "")
     line = int(args.get("line") or _get(ticket, "line") or 1)
@@ -859,6 +882,8 @@ def run_s0(
     max_tasks_per_round: int = MAX_GAP_TASKS_PER_ROUND,
     gap_task_templates: Any = None,
     from_file_required: bool = False,
+    retry_alternate_tool: bool = False,
+    require_inspect_on_required_gap: bool = False,
     repository_map: Optional[RepoMap] = None,
 ) -> S0Result:
     box = Toolbox(repo_root, max_calls=max_tool_calls)
@@ -1005,27 +1030,52 @@ def run_s0(
             if executed >= max_tasks_per_round:
                 break
             _configure_gap(gap, ticket, gap_task_templates, from_file_required)
+            if (require_inspect_on_required_gap and gap.tool not in {"inspect_code_window", "trace_symbol_def"}
+                    and _field_required(gap.field, fact.get("primitive"))):
+                gap.tool = "inspect_code_window"
+                gap.args = _default_task_args(gap.tool, gap, ticket)
             if not gap.tool or gap.tool not in ALLOWED_TOOLS:
                 continue
-            key = json.dumps({"field": gap.field, "tool": gap.tool, "args": gap.args}, sort_keys=True)
-            if key in attempted:
-                continue
-            attempted.add(key)
+
+            def _execute(candidate_gap: EvidenceGap) -> bool:
+                key = json.dumps({"field": candidate_gap.field, "tool": candidate_gap.tool,
+                                  "args": candidate_gap.args}, sort_keys=True)
+                if key in attempted:
+                    return False
+                attempted.add(key)
+                try:
+                    observation = box.call(candidate_gap.tool, candidate_gap.args)
+                except (BudgetExceeded, ToolError) as exc:
+                    observation = f"ERROR: {exc}"
+                if observation.startswith("ERROR:"):
+                    return False
+                if observation.strip() in _NO_RESULT:
+                    return False
+                evidence_id = f"ev_{len(evidence)}"
+                unit = _make_unit(evidence_id, candidate_gap, observation, ticket,
+                                  candidate_gap.tool)
+                identity = (unit.source_tool, unit.file_path, unit.start_line, unit.summary)
+                if identity in seen_units:
+                    return False
+                seen_units.add(identity)
+                new_units.append(unit)
+                evidence.append(unit)
+                return True
+
             executed += 1
-            try:
-                observation = box.call(gap.tool, gap.args)
-            except (BudgetExceeded, ToolError) as exc:
-                observation = f"ERROR: {exc}"
-            if observation.startswith("ERROR:"):
-                continue
-            evidence_id = f"ev_{len(evidence)}"
-            unit = _make_unit(evidence_id, gap, observation, ticket, gap.tool)
-            identity = (unit.source_tool, unit.file_path, unit.start_line, unit.summary)
-            if identity in seen_units:
-                continue
-            seen_units.add(identity)
-            new_units.append(unit)
-            evidence.append(unit)
+            progressed = _execute(gap)
+            if not progressed and retry_alternate_tool and executed < max_tasks_per_round:
+                alternate = _alternate_tool(gap.tool or "")
+                if alternate:
+                    alt_gap = EvidenceGap(
+                        field=gap.field, gap_type=gap.gap_type, why=gap.why,
+                        tool=alternate, args=_default_task_args(alternate, gap, ticket))
+                    if from_file_required and alternate == "inspect_code_window":
+                        alt_gap.args.setdefault("file", _get(ticket, "file"))
+                    if alternate == "trace_symbol_def":
+                        alt_gap.args.setdefault("from_file", _get(ticket, "file"))
+                    executed += 1
+                    _execute(alt_gap)
 
         if not new_units:
             return _result("abstain", "no new evidence could be collected")

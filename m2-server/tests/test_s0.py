@@ -468,3 +468,29 @@ def test_load_scaffold_config_unwraps_candidate_wrapper(tmp_path):
     config = _load_scaffold_config(path)
     assert config["S0"]["max_rounds"] == 4
     assert config["S2"]["from_file_required"] is True
+
+
+def test_retry_alternate_and_required_inspect(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / "config" / "app.yaml").write_text("other: 1\n", encoding="utf-8")
+    ticket = _ticket()
+    ticket["candidate"] = {"primitive": "ECDSA", "call": "SigningKey.generate",
+                           "unresolved_slots": ["curve"], "literal_params": {}}
+    first = json.dumps({
+        "fact": {"primitive": "ECDSA", "mode": None, "curve": None, "key_size": None},
+        "field_evidence": {"primitive": ["ev_0"]},
+        "gaps": [{"field": "curve", "gap_type": "missing_value",
+                  "tool": "lookup_config", "args": {"key_pattern": "curve"}}],
+    })
+    second = json.dumps({"resolution": "Abstain", "abstain_reason": "done"})
+
+    retried = run_s0(ticket, repo, DummyModel([first, second]),
+                     max_tasks_per_round=2, retry_alternate_tool=True)
+    assert retried.tool_calls == 2
+    assert any(e.source_tool == "inspect_code_window" for e in retried.evidence)
+
+    forced = run_s0(ticket, repo, DummyModel([first, second]),
+                    max_tasks_per_round=1,
+                    require_inspect_on_required_gap=True)
+    assert forced.tool_calls == 1
+    assert any(e.source_tool == "inspect_code_window" for e in forced.evidence)
