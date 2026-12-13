@@ -15,6 +15,7 @@
     "manual_review": 4
   },
   "scaffold_config": null,
+  "num_ctx": 8192,
   "loop_config": {
     "max_rounds": 3,
     "max_tool_calls": 8,
@@ -25,6 +26,6 @@
     "trace_constants": false
   },
   "errors": [],
-  "elapsed_s": 156.17,
+  "elapsed_s": 158.27,
   "out": "../results/m4_w4_s0_smoke40_v10/results.jsonl"
 }
