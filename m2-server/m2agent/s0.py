@@ -20,6 +20,10 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .tools import BudgetExceeded, ToolError, Toolbox
+from .usage_policy import (
+    UsageCandidate, UsageResolution, USAGE_VALUES, USAGE_LOOKUP,
+    normalize_usage, resolve_usage,
+)
 
 MAX_ROUNDS = 3
 MAX_GAP_TASKS_PER_ROUND = 2
@@ -49,13 +53,6 @@ PRIMITIVE_ALIASES = {
     "ES256": "ECDSA", "ES384": "ECDSA", "ES512": "ECDSA",
     "EDDSA": "Ed25519",
 }
-USAGE_VALUES = {
-    "Authentication_Signature", "Key_Exchange", "Data_At_Rest_Encryption",
-    "Data_In_Transit_Encryption", "Password_Hashing", "Token_Signing",
-    "Non_Security_Checksum", "Cache_Key", "Test_Vector", "Capability_Probe",
-    "Documentation", "Unknown",
-}
-USAGE_LOOKUP = {v.lower(): v for v in USAGE_VALUES}
 SIZE_REQUIRED = {"RSA", "DSA", "DH", "AES", "3DES", "DES", "RC4"}
 CURVE_REQUIRED = {"ECDSA", "ECDH", "Ed25519", "Ed448", "X25519"}
 CURVE_VALUES = {"P-256", "P-384", "P-521", "SECP256R1", "SECP384R1", "SECP521R1", "SECP256K1", "X25519"}
@@ -201,35 +198,6 @@ class EvidenceGap:
     def to_dict(self) -> dict[str, Any]:
         return {"field": self.field, "gap_type": self.gap_type, "why": self.why,
                 "tool": self.tool, "args": self.args}
-
-
-@dataclass
-class UsageCandidate:
-    usage: str
-    evidence_ids: list[str] = field(default_factory=list)
-    confidence: float = 0.0
-    cue: str = ""
-    legacy: bool = False
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"usage": self.usage, "evidence_ids": list(self.evidence_ids),
-                "confidence": self.confidence, "cue": self.cue,
-                "legacy": self.legacy}
-
-
-@dataclass
-class UsageResolution:
-    value: Optional[str]
-    method: str
-    rule: str = ""
-    evidence_ids: list[str] = field(default_factory=list)
-    confidence: float = 0.0
-    reason: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"value": self.value, "method": self.method, "rule": self.rule,
-                "evidence_ids": list(self.evidence_ids),
-                "confidence": self.confidence, "reason": self.reason}
 
 
 @dataclass
@@ -387,13 +355,6 @@ def normalize_primitive(value: Any) -> Optional[str]:
         if candidate.upper() == upper:
             return candidate
     return None
-
-
-def normalize_usage(value: Any) -> Optional[str]:
-    text = _clean_text(value)
-    if text is None:
-        return None
-    return USAGE_LOOKUP.get(text.lower())
 
 
 def _clean_mode(value: Any, primitive: Optional[str]) -> Optional[str]:
