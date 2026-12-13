@@ -215,17 +215,26 @@ VARIANT=w3_prompt_card bash scripts/run_rsi_w3.sh   # W2 失败复现
 ## 5.4 W4：S0 最小证据归纳循环
 
 W4 的 S0 原型：E0（候选窗口 + 仓库 map）→ synthesis 输出 fact/field_evidence/gaps →
-gap 定向工具任务 → EvidenceUnit → 从头重合成 → 字段级证据接受。先跑 10 条 smoke，
-不要在服务器上直接全量。
+gap 定向工具任务 → EvidenceUnit → 从头重合成 → 字段级证据接受。
+
+当前状态（v6）：40 条 dev smoke 为 22 接受/18 弃权；crypto fact 17/22（77%），
+usage 13/22（59%）。结论：usage 是语义分类问题，v7 将拆成
+`fact + usage_candidates + UsageResolver`；见
+[W4-S0-v7-usage-plan.md](../../docs/plans/W4-S0-v7-usage-plan.md)。
 
 ```bash
 cd m2-server
+# 10 条 smoke
 bash scripts/run_s0_smoke.sh
-# 可选：LIMIT=10 MODEL=qwen2.5-coder:14b CONSTRUCTOR_MODEL=qwen2.5-coder:7b
+# 40 条 balanced dev smoke
+RUN=m4_w4_s0_smoke40 TICKETS=data/tickets_w4_smoke40.jsonl LIMIT=0 \
+  MODEL=qwen2.5-coder:14b bash scripts/run_s0_smoke.sh
+# 可选：CONSTRUCTOR_MODEL=qwen2.5-coder:7b
 ```
 
-输出：`../results/m4_w4_s0_smoke/{results.jsonl,summary.json,meta.txt}`。
-看 `status`、`rounds`、`tool_calls`、`gaps`、`evidence`。
+输出：`../results/<RUN>/{results.jsonl,summary.json,meta.txt}`。
+看 `status`、`rounds`、`tool_calls`、`gaps`、`evidence`，并与
+`data-module/annotations/pilot/adjudicated_real_batch*.jsonl` 对齐统计。
 
 代码：`m2agent/s0.py`（RepoMap/EvidenceUnit/EvidenceGap/run_s0）、
 `m2agent/s0_cli.py`；测试 `tests/test_s0.py`。
