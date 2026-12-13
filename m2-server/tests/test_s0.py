@@ -427,3 +427,31 @@ def test_pqc_mode_normalization_and_key_null():
     assert fact["mode"] == "ML-DSA-65"
     assert fact["key_size"] is None
     assert errors == []
+
+
+def test_scaffold_config_task_templates_and_budget(tmp_path):
+    repo = _repo(tmp_path)
+    ticket = _ticket()
+    ticket["candidate"] = {"primitive": "AES", "call": "Cipher.getInstance",
+                           "unresolved_slots": [], "literal_params": {}}
+
+    # No tool budget: the required key_size gap cannot execute.
+    no_tool = json.dumps({
+        "fact": {"primitive": "AES", "mode": "GCM", "key_size": None},
+        "field_evidence": {"primitive": ["ev_0"], "mode": ["ev_0"]},
+        "gaps": [{"field": "key_size", "gap_type": "missing_value"}],
+    })
+    abstain = json.dumps({"resolution": "Abstain", "abstain_reason": "done"})
+    result = run_s0(ticket, repo, DummyModel([no_tool, abstain]),
+                    max_tasks_per_round=0)
+    assert result.tool_calls == 0
+
+    # A template fills a gap with no tool and executes one bounded task.
+    templated = run_s0(
+        ticket, repo, DummyModel([no_tool, abstain]),
+        max_tasks_per_round=1,
+        gap_task_templates=["inspect_code_window"],
+        from_file_required=True,
+    )
+    assert templated.tool_calls == 1
+    assert any(e.source_tool == "inspect_code_window" for e in templated.evidence)

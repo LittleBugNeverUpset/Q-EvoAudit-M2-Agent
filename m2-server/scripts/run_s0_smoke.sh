@@ -9,6 +9,7 @@ LIMIT=${LIMIT:-10}
 RUN=${RUN:-m4_w4_s0_smoke}
 BASE_URL=${BASE_URL:-http://localhost:11434}
 CONSTRUCTOR_MODEL=${CONSTRUCTOR_MODEL:-}
+SCAFFOLD_CONFIG=${SCAFFOLD_CONFIG:-}
 OUT=${OUT:-../results/$RUN/results.jsonl}
 RUN_DIR=$(dirname "$OUT")
 mkdir -p "$RUN_DIR"
@@ -20,12 +21,16 @@ mkdir -p "$RUN_DIR"
   echo "constructor_model: ${CONSTRUCTOR_MODEL:-deterministic}"
   echo "tickets: $TICKETS"
   echo "limit: $LIMIT"
+  echo "scaffold_config: ${SCAFFOLD_CONFIG:-none}"
   echo "backend: ollama"
 } > "$RUN_DIR/meta.txt"
 
 ARGS=(--tickets "$TICKETS" --repo-root repos --out "$OUT"
       --backend ollama --base-url "$BASE_URL" --model "$MODEL"
-      --limit "$LIMIT" --max-rounds 3 --max-tool-calls 8)
+      --limit "$LIMIT")
+if [ -n "$SCAFFOLD_CONFIG" ]; then
+  ARGS+=(--scaffold-config "$SCAFFOLD_CONFIG")
+fi
 if [ -n "$CONSTRUCTOR_MODEL" ]; then
   ARGS+=(--constructor-model "$CONSTRUCTOR_MODEL")
 fi

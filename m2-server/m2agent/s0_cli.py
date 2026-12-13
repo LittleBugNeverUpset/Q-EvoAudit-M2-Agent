@@ -34,9 +34,25 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--constructor-model", default=None,
                     help="optional 7B model for evidence summaries; default deterministic")
     ap.add_argument("--limit", type=int, default=0)
-    ap.add_argument("--max-rounds", type=int, default=3)
-    ap.add_argument("--max-tool-calls", type=int, default=8)
+    ap.add_argument("--max-rounds", type=int, default=None)
+    ap.add_argument("--max-tool-calls", type=int, default=None)
+    ap.add_argument("--max-tasks-per-round", type=int, default=None)
+    ap.add_argument("--scaffold-config", default=None,
+                    help="resolved scaffold JSON; S0/S2 keys configure the loop")
     args = ap.parse_args(argv)
+
+    config = {}
+    if args.scaffold_config:
+        config = json.loads(Path(args.scaffold_config).read_text(encoding="utf-8"))
+    s0_cfg = config.get("S0") or {}
+    s2_cfg = config.get("S2") or {}
+    max_rounds = args.max_rounds if args.max_rounds is not None else int(s0_cfg.get("max_rounds", 3))
+    max_tool_calls = (args.max_tool_calls if args.max_tool_calls is not None
+                      else int(s0_cfg.get("max_tool_calls", 8)))
+    max_tasks = (args.max_tasks_per_round if args.max_tasks_per_round is not None
+                 else int(s0_cfg.get("max_tasks_per_round", 2)))
+    gap_templates = s0_cfg.get("gap_task_templates") or s2_cfg.get("task_templates")
+    from_file_required = bool(s2_cfg.get("from_file_required", False))
 
     tickets = _load(Path(args.tickets))
     if args.limit:
@@ -74,8 +90,11 @@ def main(argv: list[str] | None = None) -> int:
                 result = run_s0(
                     ticket, repo, model,
                     constructor_model=constructor,
-                    max_rounds=args.max_rounds,
-                    max_tool_calls=args.max_tool_calls,
+                    max_rounds=max_rounds,
+                    max_tool_calls=max_tool_calls,
+                    max_tasks_per_round=max_tasks,
+                    gap_task_templates=gap_templates,
+                    from_file_required=from_file_required,
                     repository_map=repo_map,
                 )
             except (ModelError, RuntimeError, OSError) as exc:
@@ -95,7 +114,13 @@ def main(argv: list[str] | None = None) -> int:
 
     summary = {"tickets": len(tickets), "outcomes": dict(counts),
                "usage_resolution": dict(usage_counts),
-               "resolution_status": dict(resolution_counts), "errors": errors,
+               "resolution_status": dict(resolution_counts),
+               "scaffold_config": args.scaffold_config,
+               "loop_config": {"max_rounds": max_rounds,
+                               "max_tool_calls": max_tool_calls,
+                               "max_tasks_per_round": max_tasks,
+                               "from_file_required": from_file_required},
+               "errors": errors,
                "elapsed_s": round(time.monotonic() - started, 2), "out": str(out)}
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0 if not errors else 1

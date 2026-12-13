@@ -776,6 +776,49 @@ def _parse_usage_candidates(
     return out[:3]
 
 
+def _default_task_args(tool: str, gap: EvidenceGap, ticket: Any) -> dict[str, Any]:
+    file = _get(ticket, "file")
+    line = int(_get(ticket, "line") or 1)
+    if tool == "inspect_code_window":
+        return {"file": file, "line": line, "radius": 25}
+    if tool == "lookup_config":
+        return {"key_pattern": "key_size|keySize|key_bits|bits|curve|mode|algorithm"}
+    if tool == "trace_symbol_def":
+        return {"symbol": gap.field or "curve", "from_file": file}
+    if tool == "find_calls":
+        candidate = _get(ticket, "candidate", {}) or {}
+        return {"symbol": candidate.get("call") or gap.field}
+    if tool == "grep_repo":
+        return {"pattern": gap.field or "AES|RSA|ECDSA|HMAC|ML-KEM|ML-DSA", "max_hits": 20}
+    return {}
+
+
+def _template_tools(templates: Any, field: str) -> list[str]:
+    if isinstance(templates, dict):
+        raw = templates.get(field) or templates.get("*") or []
+    elif isinstance(templates, list):
+        raw = templates
+    else:
+        raw = []
+    return [tool for tool in raw if tool in ALLOWED_TOOLS]
+
+
+def _configure_gap(gap: EvidenceGap, ticket: Any, templates: Any,
+                   from_file_required: bool) -> None:
+    """Apply scaffold S0/S2 task templates without executing code."""
+    opts = _template_tools(templates, gap.field)
+    if opts and (not gap.tool or gap.tool not in ALLOWED_TOOLS or gap.tool not in opts):
+        gap.tool = opts[0]
+        gap.args = _default_task_args(gap.tool, gap, ticket)
+    if gap.tool and gap.tool not in ALLOWED_TOOLS:
+        gap.tool = None
+    if from_file_required and gap.tool in {"trace_symbol_def", "inspect_code_window"}:
+        if gap.tool == "trace_symbol_def":
+            gap.args.setdefault("from_file", _get(ticket, "file"))
+        else:
+            gap.args.setdefault("file", _get(ticket, "file"))
+
+
 def _scope_file_line(args: dict[str, Any], ticket: Any) -> tuple[str, int, int]:
     file = str(args.get("file") or _get(ticket, "file") or "")
     line = int(args.get("line") or _get(ticket, "line") or 1)
@@ -813,6 +856,9 @@ def run_s0(
     constructor_model: Any = None,
     max_rounds: int = MAX_ROUNDS,
     max_tool_calls: int = 8,
+    max_tasks_per_round: int = MAX_GAP_TASKS_PER_ROUND,
+    gap_task_templates: Any = None,
+    from_file_required: bool = False,
     repository_map: Optional[RepoMap] = None,
 ) -> S0Result:
     box = Toolbox(repo_root, max_calls=max_tool_calls)
@@ -956,14 +1002,11 @@ def run_s0(
         new_units: list[EvidenceUnit] = []
         executed = 0
         for gap in gaps:
-            if executed >= MAX_GAP_TASKS_PER_ROUND:
+            if executed >= max_tasks_per_round:
                 break
+            _configure_gap(gap, ticket, gap_task_templates, from_file_required)
             if not gap.tool or gap.tool not in ALLOWED_TOOLS:
                 continue
-            if gap.tool == "trace_symbol_def" and "from_file" not in gap.args:
-                gap.args["from_file"] = _get(ticket, "file")
-            if gap.tool == "inspect_code_window" and "file" not in gap.args:
-                gap.args["file"] = _get(ticket, "file")
             key = json.dumps({"field": gap.field, "tool": gap.tool, "args": gap.args}, sort_keys=True)
             if key in attempted:
                 continue

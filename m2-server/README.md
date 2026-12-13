@@ -217,14 +217,15 @@ VARIANT=w3_prompt_card bash scripts/run_rsi_w3.sh   # W2 失败复现
 W4 的 S0 原型：E0（候选窗口 + 仓库 map）→ synthesis 输出 fact/field_evidence/gaps →
 gap 定向工具任务 → EvidenceUnit → 从头重合成 → 字段级证据接受。
 
-当前状态：v6 40 条 dev smoke 为 22 接受/18 弃权；crypto fact 17/22（77%），
-usage 13/22（59%）。**D5.5.1 已完成**：S0 输出 `crypto_fact + usage_candidates`，
-旧 `fact.usage` 只转候选；非 L4 的 `usage_resolution` 暂为 `pending`。
-D5.5.1–D5.5.7 已完成：`m2agent/usage_policy.py` 已接进 `run_s0`。
-**v8 40 条过门**：accepted 20、resolved 18、crypto 18/20（90%）、
+当前状态：**v8 40 条过门**：accepted 20、resolved 18、crypto 18/20（90%）、
 usage 18/20（90%）、full 16/20（80%）、over 1、L4 FP 0/6、coverage 63%。
-`resolution_status` 区分 resolved / manual_review / abstain。下一步 D6
-memory/scaffold。见 [W4-S0-v7-usage-plan.md](../../docs/plans/W4-S0-v7-usage-plan.md)。
+S0 输出 `crypto_fact + usage_candidates`，`usage_policy.py` 已接进 `run_s0`；
+`resolution_status` 区分 resolved / manual_review / abstain。
+
+D6.5 起 `run_s0` 支持 scaffold config（`--scaffold-config`）：
+`max_rounds`、`max_tool_calls`、`max_tasks_per_round`、`gap_task_templates`、
+`from_file_required`。6 个候选用 `data/w4_candidate_configs/` 下的配置，
+`scripts/run_s0_candidate.sh` 按领域 ticket 子集跑 2 次。
 
 ```bash
 cd m2-server
@@ -234,6 +235,12 @@ bash scripts/run_s0_smoke.sh
 RUN=m4_w4_s0_smoke40 TICKETS=data/tickets_w4_smoke40.jsonl LIMIT=0 \
   MODEL=qwen2.5-coder:14b bash scripts/run_s0_smoke.sh
 # 可选：CONSTRUCTOR_MODEL=qwen2.5-coder:7b
+
+# D6.5 候选（示例）
+CONFIG=data/w4_candidate_configs/scaffold_s0_crypto_error_jwt.json \
+TICKETS=data/tickets_w4_smoke40_jwt.jsonl \
+RUN_BASE=m4_w4_d65_s0_crypto_jwt REPS=2 \
+  bash scripts/run_s0_candidate.sh
 ```
 
 输出：`../results/<RUN>/{results.jsonl,summary.json,meta.txt}`。
