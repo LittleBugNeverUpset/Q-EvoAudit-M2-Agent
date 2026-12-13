@@ -163,3 +163,28 @@ def test_jose_path_does_not_override_pq_signature():
                 call="mldsa.MLDSA65PrivateKey.from_seed_bytes"),
         {"primitive": "ML-DSA"}, [], [])
     assert out.value != "Token_Signing"
+
+
+def test_pq_signature_and_otr_applet_hash():
+    kem = resolve_usage(
+        _ticket(file="src/pqblocks_jose/optimized/liboqs_backend.py",
+                call="_mlkem.MLKEM768PublicKey.from_public_bytes(pk).encapsulate"),
+        {"primitive": "ML-KEM"}, [], [])
+    assert kem.value == "Key_Exchange"
+
+    md = resolve_usage(
+        _ticket(file="src/pqblocks_jose/pq.py",
+                call="mldsa.MLDSA65PrivateKey.from_seed_bytes"),
+        {"primitive": "ML-DSA"}, [], [])
+    assert md.value == "Authentication_Signature"
+
+    otr = resolve_usage(
+        _ticket(file="src/main/java/net/java/otr4j/session/OtrSm.java",
+                call="getInstance"),
+        {"primitive": "SHA-256"}, [], [])
+    assert otr.value == "Authentication_Signature"
+
+    applet = resolve_usage(
+        _ticket(file="MPCApplet/src/mpc/MPCCryptoOps.java", call="getInstance"),
+        {"primitive": "SHA-256"}, [], [])
+    assert applet.value == "Authentication_Signature"

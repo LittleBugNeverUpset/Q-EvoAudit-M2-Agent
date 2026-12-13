@@ -56,6 +56,7 @@ PRIMITIVE_ALIASES = {
 SIZE_REQUIRED = {"RSA", "DSA", "DH", "AES", "3DES", "DES", "RC4"}
 CURVE_REQUIRED = {"ECDSA", "ECDH", "Ed25519", "Ed448", "X25519"}
 CURVE_VALUES = {"P-256", "P-384", "P-521", "SECP256R1", "SECP384R1", "SECP521R1", "SECP256K1", "X25519"}
+PQC_PRIMITIVES = {"ML-KEM", "ML-DSA", "SLH-DSA"}
 
 SYSTEM_PROMPT = """You are the synthesis engine of a cryptography audit.
 You receive a ticket, a structural repository map, and an evidence set.
@@ -214,10 +215,18 @@ class S0Result:
     usage_candidates: list[UsageCandidate] = field(default_factory=list)
     usage_resolution: Optional[UsageResolution] = None
 
+    def resolution_status(self) -> str:
+        if self.status != "accepted":
+            return "abstain"
+        if self.usage_resolution is not None and self.usage_resolution.manual_review:
+            return "manual_review"
+        return "resolved"
+
     def to_dict(self) -> dict[str, Any]:
         crypto = self.crypto_fact or {k: self.fact.get(k) for k in CRYPTO_FIELDS}
         return {
             "status": self.status,
+            "resolution_status": self.resolution_status(),
             "fact": self.fact,
             "crypto_fact": crypto,
             "usage_candidates": [c.to_dict() for c in self.usage_candidates],
@@ -383,6 +392,14 @@ def _clean_mode(value: Any, primitive: Optional[str]) -> Optional[str]:
         return None
     if primitive == "AES" and low == "aes":
         return None
+    if primitive in PQC_PRIMITIVES:
+        compact = re.sub(r"[^A-Za-z0-9]", "", text).upper()
+        for prefix, canonical in (("MLKEM", "ML-KEM"), ("MLDSA", "ML-DSA"),
+                                  ("SLHDSA", "SLH-DSA")):
+            if compact.startswith(prefix):
+                suffix = compact[len(prefix):]
+                return f"{canonical}-{suffix}" if suffix else text
+        return text
     return text
 
 
@@ -412,7 +429,7 @@ def _clean_curve(value: Any, primitive: Optional[str]) -> Optional[str]:
 def _clean_key_size(value: Any, primitive: Optional[str]) -> Optional[int]:
     if value is None or value == "":
         return None
-    if primitive in CURVE_REQUIRED:
+    if primitive in CURVE_REQUIRED or primitive in PQC_PRIMITIVES:
         return None
     try:
         number = int(value)
@@ -528,7 +545,7 @@ def normalize_crypto_fact(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str
         errors.append(f"key_size is required for {primitive}")
     if primitive in CURVE_REQUIRED and curve is None:
         errors.append(f"curve is required for {primitive}")
-    if primitive in {"ML-KEM", "ML-DSA", "SLH-DSA"} and mode is None:
+    if primitive in PQC_PRIMITIVES and mode is None:
         errors.append(f"mode is required for {primitive}")
     return fact, errors
 

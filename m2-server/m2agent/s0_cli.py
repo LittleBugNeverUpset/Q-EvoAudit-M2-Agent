@@ -59,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     maps: dict[str, RepoMap] = {}
     counts: Counter = Counter()
     usage_counts: Counter = Counter()
+    resolution_counts: Counter = Counter()
     errors = []
     started = time.monotonic()
 
@@ -87,12 +88,14 @@ def main(argv: list[str] | None = None) -> int:
             counts[result.status] += 1
             method = result.usage_resolution.method if result.usage_resolution else "none"
             usage_counts[method] += 1
+            resolution_counts[result.resolution_status()] += 1
             print(f"[{i}/{len(tickets)}] {ticket['ticket_id']} {result.status} "
                   f"rounds={result.rounds} tools={result.tool_calls} usage={method}",
                   file=sys.stderr)
 
     summary = {"tickets": len(tickets), "outcomes": dict(counts),
-               "usage_resolution": dict(usage_counts), "errors": errors,
+               "usage_resolution": dict(usage_counts),
+               "resolution_status": dict(resolution_counts), "errors": errors,
                "elapsed_s": round(time.monotonic() - started, 2), "out": str(out)}
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0 if not errors else 1

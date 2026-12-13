@@ -221,6 +221,7 @@ def test_s0_forces_l4_usage_to_test_vector(tmp_path):
     assert result.usage_resolution is not None
     assert result.usage_resolution.method == "test_rule"
     assert result.usage_candidates[0].usage == "Test_Vector"
+    assert result.resolution_status() == "resolved"
 
 
 def test_s0_requires_tool_evidence_for_unknown_primitive(tmp_path):
@@ -341,6 +342,7 @@ def test_s0_result_exposes_contract_fields(tmp_path):
     assert row["usage_candidates"][0]["usage"] == "Data_At_Rest_Encryption"
     assert row["usage_resolution"]["method"] == "unknown"
     assert row["usage_resolution"]["manual_review"] is True
+    assert row["resolution_status"] == "manual_review"
     assert row["fact"]["usage"] == "Unknown"
 
 
@@ -360,6 +362,7 @@ def test_s0_resolves_jwt_usage(tmp_path):
     assert result.status == "accepted"
     assert result.fact["usage"] == "Token_Signing"
     assert result.usage_resolution.rule == "jwt_token_signing"
+    assert result.resolution_status() == "resolved"
 
 
 def test_s0_resolves_kem_and_tls(tmp_path):
@@ -405,3 +408,22 @@ def test_s0_resolves_fido_signature(tmp_path):
     result = run_s0(ticket, repo, DummyModel([response]))
     assert result.status == "accepted"
     assert result.fact["usage"] == "Authentication_Signature"
+
+
+def test_pqc_mode_normalization_and_key_null():
+    from m2agent.s0 import normalize_fact
+
+    fact, errors = normalize_fact({
+        "primitive": "ML-KEM", "mode": "ML-KEM768", "key_size": None,
+        "usage": "Key_Exchange",
+    })
+    assert fact["mode"] == "ML-KEM-768"
+    assert errors == []
+
+    fact, errors = normalize_fact({
+        "primitive": "ML-DSA", "mode": "MLDSA65", "key_size": 32,
+        "usage": "Authentication_Signature",
+    })
+    assert fact["mode"] == "ML-DSA-65"
+    assert fact["key_size"] is None
+    assert errors == []

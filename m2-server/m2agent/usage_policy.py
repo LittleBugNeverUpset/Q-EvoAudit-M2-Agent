@@ -139,6 +139,16 @@ def _text(ticket: Any, evidence: Iterable[Any], map_context: dict[str, Any] | No
     return "\n".join(parts).lower().replace("_", " ")
 
 
+def _local_text(ticket: Any) -> str:
+    parts = [
+        str(_get(ticket, "file") or ""),
+        str(_get(ticket, "candidate", {}) or ""),
+        str(_get(ticket, "difficulty") or ""),
+        str(_get(ticket, "l4_subtype") or ""),
+    ]
+    return "\n".join(parts).lower().replace("_", " ")
+
+
 def _candidate_evidence(candidates: list[UsageCandidate], usage: str) -> list[str]:
     for c in candidates:
         if c.usage == usage:
@@ -212,9 +222,10 @@ def resolve_usage(
                        cands, 1.0, "L4/test code or test path forces Test_Vector")
 
     # 2. JWT/JWS token signing.
-    jwt_cue = re.search(r"\b(jwt|jws|jsonwebtoken|pyjwt|jjwt|jose)\b", text)
-    token_cue = re.search(r"\b(jwt|jws|jsonwebtoken|pyjwt|jjwt)\b", text)
-    if jwt_cue and (primitive == "HMAC" or token_cue):
+    local = _local_text(ticket)
+    jwt_cue = re.search(r"\b(jwt|jws|jsonwebtoken|pyjwt|jjwt|jose)\b", local)
+    token_cue = re.search(r"\b(jwt|jws|jsonwebtoken|pyjwt|jjwt)\b", local)
+    if jwt_cue and (primitive == "HMAC" or (primitive in SIGNATURE_PRIMITIVES and token_cue)):
         return _result("Token_Signing", "policy", "jwt_token_signing", cands,
                        0.9, "JWT/JWS context maps to Token_Signing", jwt_cue.group(0))
 
@@ -222,6 +233,12 @@ def resolve_usage(
     if primitive in KEM_PRIMITIVES or primitive in DH_PRIMITIVES:
         return _result("Key_Exchange", "policy", "kem_or_dh", cands,
                        0.9, f"{primitive} is a key-establishment primitive")
+
+    # 4a. OTR hash is part of authentication, not bulk transport.
+    if "otr" in text and primitive in HASH_PRIMITIVES:
+        return _result("Authentication_Signature", "policy", "otr_hash_auth",
+                       cands, 0.75, "OTR hash supports authentication",
+                       "otr")
 
     # 4. TLS/SSH transport (not for signature primitives).
     tls_cue = re.search(r"\b(tls|ssl|ssh|handshake|paramiko|asyncssh|record layer|transport|otr4j)\b|\bjwe\b", text)
@@ -239,6 +256,18 @@ def resolve_usage(
         return _result("Authentication_Signature", "policy", "signature_auth",
                        cands, 0.8, "signature primitive in authentication context",
                        auth_cue.group(0))
+
+    # 5a. JavaCard applet hash is typically an authentication primitive.
+    applet_cue = re.search(r"(applet|cryptoops|javacard)", text)
+    if primitive in HASH_PRIMITIVES and applet_cue:
+        return _result("Authentication_Signature", "policy", "applet_hash_auth",
+                       cands, 0.7, "JavaCard applet hash in authentication context",
+                       applet_cue.group(0))
+
+    # 5b. ML-DSA/SLH-DSA are authentication signatures by default.
+    if primitive in {"ML-DSA", "SLH-DSA"}:
+        return _result("Authentication_Signature", "policy", "pq_signature_default",
+                       cands, 0.55, f"{primitive} is a signature primitive")
 
     # 6. Encryption at rest.
     rest_cue = re.search(r"\b(keystore|keychain|storage|database|at[- ]rest|disk|backup|persist)\b|aesgcm", text)
