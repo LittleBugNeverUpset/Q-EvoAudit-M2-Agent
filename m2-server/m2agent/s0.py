@@ -103,8 +103,16 @@ Output:
 }
 
 If the evidence is sufficient and every non-null field is grounded, return gaps=[].
-If you cannot make progress and no task is possible, return:
+If a required field is missing but a tool could add evidence, return fact + gaps.
+Do NOT return Abstain just because the initial window is incomplete.
+Only return Abstain when no tool task could possibly add evidence:
 {"resolution": "Abstain", "abstain_reason": "..."}
+
+Gap task examples:
+- usage missing: {"field":"usage","gap_type":"missing_caller","tool":"find_calls","args":{"symbol":"Cipher.getInstance"}}
+- key_size missing: {"field":"key_size","gap_type":"missing_value","tool":"lookup_config","args":{"key_pattern":"key_size|keySize|bits"}}
+- curve missing: {"field":"curve","gap_type":"missing_value","tool":"trace_symbol_def","args":{"symbol":"curve"}}
+Use only the allowed tools; do not invent tool names.
 """
 
 
@@ -399,6 +407,64 @@ def _field_applicable(field_name: str, primitive: Optional[str]) -> bool:
     return True
 
 
+def _field_required(field_name: str, primitive: Optional[str]) -> bool:
+    if field_name in {"primitive", "usage"}:
+        return True
+    if field_name == "key_size":
+        return primitive in SIZE_REQUIRED
+    if field_name == "curve":
+        return primitive in CURVE_REQUIRED
+    return False
+
+
+def seed_fact(ticket: Any) -> dict[str, Any]:
+    """Seed the fact from the locator candidate/literal params (no labels)."""
+    candidate = _get(ticket, "candidate", {}) or {}
+    if not isinstance(candidate, dict):
+        candidate = candidate.model_dump()
+    raw: dict[str, Any] = {"primitive": candidate.get("primitive")}
+    literals = candidate.get("literal_params") or {}
+    if isinstance(literals, dict):
+        raw["primitive"] = literals.get("algorithm") or raw["primitive"]
+        raw["mode"] = literals.get("mode") or literals.get("transformation")
+        raw["key_size"] = literals.get("key_size") or literals.get("bits")
+        raw["curve"] = literals.get("curve")
+        transformation = literals.get("transformation")
+        if isinstance(transformation, str) and "/" in transformation:
+            parts = transformation.split("/")
+            raw["primitive"] = parts[0]
+            raw["mode"] = parts[1]
+    fact, _ = normalize_fact(raw)
+    return {k: v for k, v in fact.items() if v is not None}
+
+
+def plan_required_gaps(fact: dict[str, Any], ticket: Any) -> list[EvidenceGap]:
+    """Deterministic fallback gaps for missing required fields."""
+    primitive = fact.get("primitive")
+    candidate = _get(ticket, "candidate", {}) or {}
+    call = candidate.get("call") if isinstance(candidate, dict) else None
+    gaps: list[EvidenceGap] = []
+    if primitive is None:
+        return [EvidenceGap(field="primitive", gap_type="missing_value",
+                            why="primitive is not visible", tool="grep_repo",
+                            args={"pattern": "AES|RSA|ECDSA|HMAC|ChaCha20|ML-KEM|ML-DSA",
+                                  "max_hits": 20})]
+    if not fact.get("usage"):
+        gaps.append(EvidenceGap(field="usage", gap_type="missing_caller",
+                                why="usage needs caller/protocol context",
+                                tool="find_calls", args={"symbol": call or ""}))
+    if _field_required("key_size", primitive) and fact.get("key_size") is None:
+        gaps.append(EvidenceGap(field="key_size", gap_type="missing_value",
+                                why="key_size is required for this primitive",
+                                tool="lookup_config",
+                                args={"key_pattern": "key_size|keySize|key_bits|bits"}))
+    if _field_required("curve", primitive) and fact.get("curve") is None:
+        gaps.append(EvidenceGap(field="curve", gap_type="missing_value",
+                                why="curve is required for this primitive",
+                                tool="trace_symbol_def", args={"symbol": "curve"}))
+    return gaps
+
+
 def normalize_fact(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     errors: list[str] = []
     primitive = normalize_primitive(raw.get("primitive"))
@@ -620,6 +686,7 @@ def run_s0(
     ))
 
     gaps: list[EvidenceGap] = []
+    seed = seed_fact(ticket)
     fact: dict[str, Any] = {}
     field_evidence: dict[str, list[str]] = {}
     rounds = 0
@@ -631,7 +698,7 @@ def run_s0(
 
     for rounds in range(1, max_rounds + 1):
         evidence_by_id = {unit.evidence_id: unit for unit in evidence}
-        messages = build_messages(ticket, map_context, evidence, feedback=feedback)
+        messages = build_messages(ticket, map_context, evidence, feedback=feedback, seed=seed)
         raw = model.generate(messages)
         payload = _extract_json(raw)
         if payload is None:
@@ -643,16 +710,20 @@ def run_s0(
                             len(box.calls), payload.get("abstain_reason") or "synthesis abstained")
 
         raw_fact = dict(payload.get("fact") or {})
+        if not raw_fact:
+            raw_fact = dict(seed)
         raw_field_evidence = _normalize_field_evidence(payload.get("field_evidence") or {})
         model_gaps = [EvidenceGap.from_dict(g) for g in (payload.get("gaps") or []) if isinstance(g, dict)]
 
         fact, field_evidence, validation_gaps, _ = validate_fact(raw_fact, raw_field_evidence, evidence_by_id)
         gaps = []
         seen_gap_fields: set[str] = set()
-        for gap in model_gaps + validation_gaps:
+        for gap in model_gaps + validation_gaps + plan_required_gaps(fact, ticket):
             if gap.field in seen_gap_fields:
                 continue
             if gap.field in FACT_FIELDS and not _field_applicable(gap.field, fact.get("primitive")):
+                continue
+            if gap.field in FACT_FIELDS and not _field_required(gap.field, fact.get("primitive")) and fact.get(gap.field) is None:
                 continue
             seen_gap_fields.add(gap.field)
             gaps.append(gap)
@@ -708,6 +779,7 @@ def build_messages(
     evidence: list[EvidenceUnit],
     *,
     feedback: Optional[list[str]] = None,
+    seed: Optional[dict[str, Any]] = None,
 ) -> list[dict[str, str]]:
     ticket_view = {
         "ticket_id": _get(ticket, "ticket_id"),
@@ -722,6 +794,7 @@ def build_messages(
     user = (
         "Ticket:\n" + json.dumps(ticket_view, ensure_ascii=False, indent=2)
         + "\n\nRepository map:\n" + json.dumps(map_context, ensure_ascii=False, indent=2)
+        + "\n\nLocator seed (not evidence; verify it):\n" + json.dumps(seed or {}, ensure_ascii=False, indent=2)
         + "\n\nEvidence set:\n" + json.dumps([e.to_prompt_dict() for e in evidence], ensure_ascii=False, indent=2)
     )
     if feedback:

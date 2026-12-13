@@ -138,3 +138,38 @@ def test_s0_does_not_accept_invalid_usage(tmp_path):
     result = run_s0(_ticket(), repo, DummyModel([bad]))
     assert result.status == "abstain"
     assert any(g.field == "usage" for g in result.gaps)
+
+
+def test_seed_fact_and_hmac_applicability():
+    from m2agent.s0 import plan_required_gaps, seed_fact
+
+    ticket = _ticket()
+    ticket["candidate"] = {
+        "primitive": "UNKNOWN", "call": "Cipher.getInstance",
+        "unresolved_slots": [],
+        "literal_params": {"transformation": "AES/GCM/NoPadding", "bits": 256},
+    }
+    seed = seed_fact(ticket)
+    assert seed["primitive"] == "AES"
+    assert seed["mode"] == "GCM"
+    assert seed["key_size"] == 256
+
+    hmac_fact = {"primitive": "HMAC", "mode": None, "curve": None,
+                 "key_size": None, "usage": "Authentication_Signature"}
+    assert plan_required_gaps(hmac_fact, ticket) == []
+
+
+def test_s0_accepts_hmac_without_key_size(tmp_path):
+    repo = _repo(tmp_path)
+    ticket = _ticket()
+    ticket["candidate"] = {"primitive": "HMAC", "call": "hmac.new",
+                           "unresolved_slots": ["digestmod"], "literal_params": {}}
+    response = json.dumps({
+        "fact": {"primitive": "HMAC", "mode": None, "curve": None,
+                 "key_size": None, "usage": "Authentication_Signature"},
+        "field_evidence": {"primitive": ["ev_0"], "usage": ["ev_0"]},
+        "gaps": [],
+    })
+    result = run_s0(ticket, repo, DummyModel([response]))
+    assert result.status == "accepted"
+    assert result.fact["primitive"] == "HMAC"
