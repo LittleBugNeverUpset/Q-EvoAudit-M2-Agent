@@ -455,3 +455,16 @@ def test_scaffold_config_task_templates_and_budget(tmp_path):
     )
     assert templated.tool_calls == 1
     assert any(e.source_tool == "inspect_code_window" for e in templated.evidence)
+
+
+def test_load_scaffold_config_unwraps_candidate_wrapper(tmp_path):
+    from m2agent.s0_cli import _load_scaffold_config
+
+    path = tmp_path / "candidate.json"
+    path.write_text(json.dumps({
+        "candidate_id": "c", "config": {"S0": {"max_rounds": 4},
+                                         "S2": {"from_file_required": True}},
+    }))
+    config = _load_scaffold_config(path)
+    assert config["S0"]["max_rounds"] == 4
+    assert config["S2"]["from_file_required"] is True

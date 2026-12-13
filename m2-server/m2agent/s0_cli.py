@@ -23,6 +23,14 @@ def _load(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
+def _load_scaffold_config(path: str | Path) -> dict:
+    """Accept both a bare config and an exported candidate wrapper."""
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if isinstance(raw, dict) and isinstance(raw.get("config"), dict):
+        return raw["config"]
+    return raw
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="S0 minimal evidence-induction loop")
     ap.add_argument("--tickets", required=True)
@@ -43,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
 
     config = {}
     if args.scaffold_config:
-        config = json.loads(Path(args.scaffold_config).read_text(encoding="utf-8"))
+        config = _load_scaffold_config(args.scaffold_config)
     s0_cfg = config.get("S0") or {}
     s2_cfg = config.get("S2") or {}
     max_rounds = args.max_rounds if args.max_rounds is not None else int(s0_cfg.get("max_rounds", 3))
