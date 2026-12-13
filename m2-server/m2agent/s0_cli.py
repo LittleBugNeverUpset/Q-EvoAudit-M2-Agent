@@ -68,6 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     require_inspect = bool(s2_cfg.get("require_inspect_on_required_gap", False))
     trace_constants = bool(s2_cfg.get("trace_constants", False))
     trace_modulus = bool(s2_cfg.get("trace_modulus", False))
+    trace_recursive = bool(s2_cfg.get("trace_recursive_constants", False))
 
     tickets = _load(Path(args.tickets))
     if args.limit:
@@ -115,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
                     require_inspect_on_required_gap=require_inspect,
                     trace_constants=trace_constants,
                     trace_modulus=trace_modulus,
+                    trace_recursive_constants=trace_recursive,
                     repository_map=repo_map,
                 )
             except (ModelError, RuntimeError, OSError) as exc:
@@ -144,7 +146,8 @@ def main(argv: list[str] | None = None) -> int:
                                "retry_alternate_tool": retry_alternate_tool,
                                "require_inspect_on_required_gap": require_inspect,
                                "trace_constants": trace_constants,
-                               "trace_modulus": trace_modulus},
+                               "trace_modulus": trace_modulus,
+                               "trace_recursive_constants": trace_recursive},
                "errors": errors,
                "elapsed_s": round(time.monotonic() - started, 2), "out": str(out)}
     print(json.dumps(summary, ensure_ascii=False, indent=2))

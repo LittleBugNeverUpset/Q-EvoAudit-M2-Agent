@@ -880,6 +880,10 @@ def _constant_symbols(text: str, field: str = "", primitive: str = "",
         if name in _CONST_STOP or name in seen:
             continue
         seen.append(name)
+        if field == "key_size" and any(
+                word in name for word in ("IV", "BLOCK", "NONCE", "TAG", "SALT", "BYTE_LENGTH")):
+            if not any(kw in name for kw in ("KEY", "BITS", "MODULUS")):
+                continue
         score = sum(1 for kw in keywords if kw in name)
         if any(word in name for word in demote):
             score -= 3
@@ -905,20 +909,25 @@ def _scope_file_line(args: dict[str, Any], ticket: Any) -> tuple[str, int, int]:
 
 
 def _modulus_bits(text: str) -> Optional[int]:
-    match = re.search(r'new\s+BigInteger\s*\(\s*"([0-9A-Fa-f]+)"\s*,\s*16\s*\)', text or "")
-    if not match:
-        return None
-    try:
-        return int(match.group(1), 16).bit_length()
-    except ValueError:
-        return None
+    patterns = [
+        r'new\s+BigInteger\s*\(\s*"([0-9A-Fa-f]+)"\s*,\s*16\s*\)',
+        r'=\s*"([0-9A-Fa-f]{64,})"',
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text or "", re.S)
+        if not match:
+            continue
+        try:
+            return int(match.group(1), 16).bit_length()
+        except ValueError:
+            continue
+    return None
 
 
 def _make_unit(evidence_id: str, gap: EvidenceGap, observation: str, ticket: Any, source_tool: str) -> EvidenceUnit:
     file, start, end = _scope_file_line(gap.args, ticket)
     first = next((ln.strip() for ln in observation.splitlines() if ln.strip()), "(no output)")
-    if (gap.tool == "trace_symbol_def" and gap.field == "key_size"
-            and str(gap.args.get("symbol") or "") == "MODULUS"):
+    if gap.tool == "trace_symbol_def" and gap.field == "key_size":
         bits = _modulus_bits(observation)
         if bits:
             first = f"MODULUS bit length = {bits} bits"
@@ -956,6 +965,7 @@ def run_s0(
     require_inspect_on_required_gap: bool = False,
     trace_constants: bool = False,
     trace_modulus: bool = False,
+    trace_recursive_constants: bool = False,
     repository_map: Optional[RepoMap] = None,
 ) -> S0Result:
     box = Toolbox(repo_root, max_calls=max_tool_calls)
@@ -1168,22 +1178,32 @@ def run_s0(
             # Trace ALL_CAPS constants seen in the evidence, e.g.
             # DH_PRIVATE_KEY_MINIMUM_BIT_LENGTH or AES_CTR_BYTE_LENGTH.
             if trace_constants and gap.field in {"key_size", "curve"}:
-                symbols = _constant_symbols(
+                queue = _constant_symbols(
                     "\n".join(observations), field=gap.field,
                     primitive=str(fact.get("primitive") or ""))
                 if (trace_modulus and gap.field == "key_size"
                         and fact.get("primitive") in {"RSA", "DSA", "DH"}
-                        and "MODULUS" not in symbols):
-                    symbols.insert(0, "MODULUS")
-                for symbol in symbols:
-                    if executed >= max_tasks_per_round:
-                        break
+                        and "MODULUS" not in queue):
+                    queue.insert(0, "MODULUS")
+                seen_symbols: set[str] = set()
+                while queue and executed < max_tasks_per_round:
+                    symbol = queue.pop(0)
+                    if symbol in seen_symbols:
+                        continue
+                    seen_symbols.add(symbol)
                     trace_gap = EvidenceGap(
                         field=gap.field, gap_type=gap.gap_type, why=gap.why,
                         tool="trace_symbol_def",
                         args={"symbol": symbol, "from_file": _get(ticket, "file")})
+                    before = len(observations)
                     executed += 1
                     _execute(trace_gap)
+                    if trace_recursive_constants and executed < max_tasks_per_round:
+                        for extra in _constant_symbols(
+                                "\n".join(observations[before:]), field=gap.field,
+                                primitive=str(fact.get("primitive") or "")):
+                            if extra not in seen_symbols and extra not in queue:
+                                queue.append(extra)
 
         if not new_units:
             return _result("abstain", "no new evidence could be collected")

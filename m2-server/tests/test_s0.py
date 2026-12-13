@@ -587,3 +587,41 @@ def test_rsa_test_vector_size_allowed():
     })
     assert fact["key_size"] == 384
     assert errors == []
+
+
+def test_recursive_modulus_text_and_key_iv_filter():
+    from m2agent.s0 import _constant_symbols, _modulus_bits
+
+    assert _modulus_bits('MODULUS_TEXT = "' + "F" * 384 + '"') == 1536
+    symbols = _constant_symbols(
+        "int AES_CTR_BYTE_LENGTH = 16;\nint AES_KEY_BYTES = 16;\n",
+        field="key_size", primitive="AES", limit=3)
+    assert "AES_CTR_BYTE_LENGTH" not in symbols
+    assert "AES_KEY_BYTES" in symbols
+
+
+def test_recursive_constant_trace(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    hex_text = "F" * 384
+    (repo / "src" / "A.java").write_text(
+        "class A {\n"
+        "  static final BigInteger MODULUS = new BigInteger(MODULUS_TEXT, 16);\n"
+        f'  static final String MODULUS_TEXT = "{hex_text}";\n'
+        "}\n", encoding="utf-8")
+    ticket = _ticket()
+    ticket["file"] = "src/A.java"
+    ticket["candidate"] = {"primitive": "DH", "call": "KeyPairGenerator.getInstance",
+                           "unresolved_slots": ["key_size"], "literal_params": {}}
+    first = json.dumps({
+        "fact": {"primitive": "DH", "mode": None, "curve": None, "key_size": None},
+        "field_evidence": {"primitive": ["ev_0"]},
+        "gaps": [{"field": "key_size", "gap_type": "missing_value",
+                  "tool": "inspect_code_window",
+                  "args": {"file": "src/A.java", "line": 2, "radius": 25}}],
+    })
+    second = json.dumps({"resolution": "Abstain", "abstain_reason": "done"})
+    result = run_s0(ticket, repo, DummyModel([first, second]),
+                    max_tasks_per_round=5, trace_constants=True,
+                    trace_modulus=True, trace_recursive_constants=True)
+    assert any("1536" in e.summary for e in result.evidence)

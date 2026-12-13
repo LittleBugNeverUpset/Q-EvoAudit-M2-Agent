@@ -111,7 +111,7 @@ class Toolbox:
                 path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1
             ):
                 if regex.search(text):
-                    hits.append(f"{rel}:{i}: {text.strip()[:200]}")
+                    hits.append(f"{rel}:{i}: {text.strip()[:1000]}")
                     if len(hits) >= max_hits:
                         return "\n".join(hits) + f"\n(truncated at {max_hits} hits)"
         return "\n".join(hits) if hits else "(no hits)"
@@ -137,7 +137,7 @@ class Toolbox:
                 path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1
             ):
                 if any(p.search(text) for p in patterns):
-                    hits.append(f"{self._rel(path)}:{i}: {text.strip()[:200]}")
+                    hits.append(f"{self._rel(path)}:{i}: {text.strip()[:1000]}")
                     if len(hits) >= 5:
                         return "\n".join(hits)
         return "\n".join(hits) if hits else "(definition not found)"
@@ -153,7 +153,7 @@ class Toolbox:
                 path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1
             ):
                 if call.search(text) and not definition.search(text):
-                    hits.append(f"{self._rel(path)}:{i}: {text.strip()[:200]}")
+                    hits.append(f"{self._rel(path)}:{i}: {text.strip()[:1000]}")
                     if len(hits) >= max_hits:
                         return "\n".join(hits)
         return "\n".join(hits) if hits else "(no call sites)"
@@ -168,7 +168,7 @@ class Toolbox:
                 path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1
             ):
                 if regex.search(text):
-                    hits.append(f"{self._rel(path)}:{i}: {text.strip()[:200]}")
+                    hits.append(f"{self._rel(path)}:{i}: {text.strip()[:1000]}")
                     if len(hits) >= max_hits:
                         return "\n".join(hits)
         return "\n".join(hits) if hits else "(config key not found)"
