@@ -212,3 +212,61 @@ repos:
     training_cutoff_risk: medium
     contamination_action: check_13gram_and_report
     notes: "Pinned 2026-12-09. Python Bitcoin wallet library; hashes/HMAC/ECDSA helpers. Wallet domain."
+
+  # --- 2026-12-13 additions: W4 clean heldout (new domains) ---
+
+  - repo_id: heldout_conscrypt
+    url: https://github.com/google/conscrypt
+    commit: dbd45d1b1d69eaacaa2027660ea857a43b230e28
+    pin_status: pinned
+    license_spdx: Apache-2.0
+    language: java
+    role: unseen
+    training_cutoff_risk: medium
+    contamination_action: check_13gram_and_report
+    notes: "Pinned 2026-12-13 (HEAD). Google Conscrypt: Java TLS provider; cipher suites, certificates, key exchange. TLS domain."
+
+  - repo_id: heldout_authlib
+    url: https://github.com/authlib/authlib
+    commit: 8c3143458ca38858ffea258ea1d5f22702f99da2
+    pin_status: pinned
+    license_spdx: BSD-3-Clause
+    language: python
+    role: unseen
+    training_cutoff_risk: medium
+    contamination_action: check_13gram_and_report
+    notes: "Pinned 2026-12-13 (HEAD). Authlib: JOSE/OAuth/JWT/JWS/JWE. JOSE domain; algorithm selection via config/params."
+
+  - repo_id: heldout_spring_security
+    url: https://github.com/spring-projects/spring-security
+    commit: 2d74e6b24b7fd0423faf2fd76afa28cf160ab8a6
+    pin_status: pinned
+    license_spdx: Apache-2.0
+    language: java
+    role: unseen
+    training_cutoff_risk: high
+    contamination_action: check_13gram_and_report
+    notes: "Pinned 2026-12-13 (HEAD). Spring Security: Java JWT/OAuth/password encoding; widely used, treat contamination as high. JWT domain."
+
+
+  - repo_id: heldout_paramiko
+    url: https://github.com/paramiko/paramiko
+    commit: e93073265bd7d3347ccf9f04fc1d37708edf5ea2
+    pin_status: pinned
+    license_spdx: LGPL-2.1
+    language: python
+    role: unseen
+    training_cutoff_risk: high
+    contamination_action: check_13gram_and_report
+    notes: "Pinned 2026-12-13 (HEAD). Python SSH client/server: host keys, KEX, transport ciphers/MAC. LGPL-2.1: scan-only, no source redistribution."
+
+  - repo_id: heldout_asyncssh
+    url: https://github.com/ronf/asyncssh
+    commit: be3d3c20146c87259486600b6d0905ed6b4c2336
+    pin_status: pinned
+    license_spdx: EPL-2.0
+    language: python
+    role: unseen
+    training_cutoff_risk: medium
+    contamination_action: check_13gram_and_report
+    notes: "Pinned 2026-12-13 (HEAD). AsyncSSH: Python async SSH; host keys, KEX, ciphers/MAC. EPL-2.0: scan-only, short evidence quotes only."
