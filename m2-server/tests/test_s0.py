@@ -634,3 +634,15 @@ def test_s0_output_schema_contract():
     usage_enum = S0_OUTPUT_SCHEMA["properties"]["usage_candidates"]["items"]["properties"]["usage"]["enum"]
     assert set(usage_enum) == set(USAGE_VALUES)
     assert "trace_symbol_def" not in str(S0_OUTPUT_SCHEMA)  # schema is data shape only
+
+
+def test_pqc_numeric_parameter_set_mode():
+    from m2agent.s0 import normalize_fact
+
+    fact, errors = normalize_fact({"primitive": "ML-KEM", "mode": "768",
+                                   "usage": "Key_Exchange"})
+    assert fact["mode"] == "ML-KEM-768"
+    assert errors == []
+    fact, errors = normalize_fact({"primitive": "ML-DSA", "mode": "65",
+                                   "usage": "Authentication_Signature"})
+    assert fact["mode"] == "ML-DSA-65"

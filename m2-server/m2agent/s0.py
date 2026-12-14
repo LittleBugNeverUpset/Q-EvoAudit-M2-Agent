@@ -452,6 +452,8 @@ def _clean_mode(value: Any, primitive: Optional[str]) -> Optional[str]:
             if compact.startswith(prefix):
                 suffix = compact[len(prefix):]
                 return f"{canonical}-{suffix}" if suffix else text
+        if compact.isdigit():
+            return f"{primitive}-{compact}"
         return text
     return text
 
