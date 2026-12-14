@@ -16,7 +16,7 @@ from collections import Counter
 from pathlib import Path
 
 from .models import ModelError, OllamaModel, OpenAICompatModel
-from .s0 import run_s0, RepoMap
+from .s0 import S0_OUTPUT_SCHEMA, run_s0, RepoMap
 
 
 def _load(path: Path) -> list[dict]:
@@ -49,6 +49,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="resolved scaffold JSON; S0/S2 keys configure the loop")
     ap.add_argument("--num-ctx", type=int, default=8192,
                     help="Ollama context window (num_ctx)")
+    ap.add_argument("--max-tokens", type=int, default=4096,
+                    help="max generated tokens (num_predict)")
+    ap.add_argument("--think", choices=["auto", "true", "false"], default="auto",
+                    help="Ollama thinking mode; false for strict JSON")
     args = ap.parse_args(argv)
 
     config = {}
@@ -74,14 +78,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.limit:
         tickets = tickets[: args.limit]
 
+    think_value = None if args.think == "auto" else (args.think == "true")
     if args.backend == "ollama":
         model = OllamaModel(base_url=args.base_url or "http://localhost:11434",
-                            model=args.model, num_ctx=args.num_ctx)
+                            model=args.model, num_ctx=args.num_ctx,
+                            max_tokens=args.max_tokens,
+                            format_schema=S0_OUTPUT_SCHEMA, think=think_value)
         constructor = (OllamaModel(base_url=args.base_url or "http://localhost:11434",
                                    model=args.constructor_model, num_ctx=args.num_ctx)
                        if args.constructor_model else None)
     else:
-        model = OpenAICompatModel(base_url=args.base_url or "http://localhost:8000/v1", model=args.model)
+        model = OpenAICompatModel(base_url=args.base_url or "http://localhost:8000/v1",
+                                  model=args.model, max_tokens=args.max_tokens,
+                                  format_schema=S0_OUTPUT_SCHEMA)
         constructor = (OpenAICompatModel(base_url=args.base_url or "http://localhost:8000/v1",
                                          model=args.constructor_model)
                        if args.constructor_model else None)
@@ -139,6 +148,8 @@ def main(argv: list[str] | None = None) -> int:
                "resolution_status": dict(resolution_counts),
                "scaffold_config": args.scaffold_config,
                "num_ctx": args.num_ctx,
+               "max_tokens": args.max_tokens,
+               "think": args.think,
                "loop_config": {"max_rounds": max_rounds,
                                "max_tool_calls": max_tool_calls,
                                "max_tasks_per_round": max_tasks,

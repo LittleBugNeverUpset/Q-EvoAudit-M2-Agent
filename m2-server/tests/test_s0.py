@@ -625,3 +625,12 @@ def test_recursive_constant_trace(tmp_path):
                     max_tasks_per_round=5, trace_constants=True,
                     trace_modulus=True, trace_recursive_constants=True)
     assert any("1536" in e.summary for e in result.evidence)
+
+
+def test_s0_output_schema_contract():
+    from m2agent.s0 import S0_OUTPUT_SCHEMA, USAGE_VALUES
+
+    assert "fact" in S0_OUTPUT_SCHEMA["properties"]
+    usage_enum = S0_OUTPUT_SCHEMA["properties"]["usage_candidates"]["items"]["properties"]["usage"]["enum"]
+    assert set(usage_enum) == set(USAGE_VALUES)
+    assert "trace_symbol_def" not in str(S0_OUTPUT_SCHEMA)  # schema is data shape only

@@ -138,6 +138,59 @@ Use only the allowed tools; do not invent tool names.
 """
 
 
+S0_OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "fact": {
+            "type": "object",
+            "properties": {
+                "primitive": {"type": ["string", "null"]},
+                "mode": {"type": ["string", "null"]},
+                "curve": {"type": ["string", "null"]},
+                "key_size": {"type": ["integer", "null"]},
+            },
+            "additionalProperties": False,
+        },
+        "usage_candidates": {
+            "type": "array",
+            "maxItems": 3,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "usage": {"type": "string", "enum": sorted(USAGE_VALUES)},
+                    "evidence_ids": {"type": "array", "items": {"type": "string"}},
+                    "confidence": {"type": "number"},
+                    "cue": {"type": "string"},
+                },
+                "additionalProperties": False,
+            },
+        },
+        "field_evidence": {
+            "type": "object",
+            "additionalProperties": {"type": "array", "items": {"type": "string"}},
+        },
+        "gaps": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "field": {"type": "string"},
+                    "gap_type": {"type": "string"},
+                    "why": {"type": "string"},
+                    "tool": {"type": ["string", "null"]},
+                    "args": {"type": "object"},
+                },
+                "additionalProperties": False,
+            },
+        },
+        "confidence": {"type": "number"},
+        "resolution": {"type": "string", "enum": ["Abstain", "Failed_Evidence"]},
+        "abstain_reason": {"type": "string"},
+    },
+    "additionalProperties": False,
+}
+
+
 @dataclass
 class EvidenceUnit:
     evidence_id: str

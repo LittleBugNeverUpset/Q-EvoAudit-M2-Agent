@@ -18,6 +18,12 @@ def test_ollama_num_ctx_option(monkeypatch):
     requests = types.ModuleType("requests")
     requests.post = fake_post
     monkeypatch.setitem(sys.modules, "requests", requests)
-    model = OllamaModel("http://localhost:11434", "qwen2.5-coder:14b", num_ctx=16384)
+    schema = {"type": "object", "properties": {"x": {"type": "string"}}}
+    model = OllamaModel("http://localhost:11434", "qwen2.5-coder:14b",
+                        num_ctx=16384, max_tokens=4096, format_schema=schema,
+                        think=False)
     assert model.generate([{"role": "user", "content": "x"}]) == "{}"
     assert captured["options"]["num_ctx"] == 16384
+    assert captured["options"]["num_predict"] == 4096
+    assert captured["format"] == schema
+    assert captured["think"] is False

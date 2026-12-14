@@ -83,6 +83,7 @@ class OpenAICompatModel:
         max_tokens: int = 2048,
         timeout: int = 180,
         json_mode: str = "schema",  # schema | object | none
+        format_schema: Optional[dict] = None,
         model_hash: Optional[str] = None,
         quant: Optional[str] = None,
     ) -> None:
@@ -93,6 +94,7 @@ class OpenAICompatModel:
         self.max_tokens = max_tokens
         self.timeout = timeout
         self.json_mode = json_mode
+        self.format_schema = format_schema
         self.info = _model_info(model, "openai-compat", model_hash=model_hash, quant=quant)
 
     def _body(self, messages: list[dict[str, str]]) -> dict:
@@ -105,7 +107,9 @@ class OpenAICompatModel:
         if self.json_mode == "schema":
             body["response_format"] = {
                 "type": "json_schema",
-                "json_schema": {"name": "m2_output", "schema": OUTPUT_SCHEMA, "strict": False},
+                "json_schema": {"name": "m2_output",
+                                "schema": self.format_schema or OUTPUT_SCHEMA,
+                                "strict": False},
             }
         elif self.json_mode == "object":
             body["response_format"] = {"type": "json_object"}
@@ -144,6 +148,8 @@ class OllamaModel:
         temperature: float = 0.0,
         max_tokens: int = 2048,
         num_ctx: int = 8192,
+        format_schema: Optional[dict] = None,
+        think: Optional[bool] = None,
         timeout: int = 180,
         model_hash: Optional[str] = None,
         quant: Optional[str] = None,
@@ -153,6 +159,8 @@ class OllamaModel:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.num_ctx = num_ctx
+        self.format_schema = format_schema
+        self.think = think
         self.timeout = timeout
         self.info = _model_info(model, "ollama", model_hash=model_hash, quant=quant)
         if model_hash is None:
@@ -177,13 +185,15 @@ class OllamaModel:
             "model": self.model,
             "messages": messages,
             "stream": False,
-            "format": "json",
+            "format": self.format_schema or "json",
             "options": {
                 "temperature": self.temperature,
                 "num_predict": self.max_tokens,
                 "num_ctx": self.num_ctx,
             },
         }
+        if self.think is not None:
+            body["think"] = self.think
         response = requests.post(url, json=body, timeout=self.timeout)
         if response.status_code >= 400:
             raise ModelError(f"{response.status_code} from {url}: {response.text[:500]}")
