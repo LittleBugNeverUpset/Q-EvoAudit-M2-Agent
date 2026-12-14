@@ -1,6 +1,6 @@
 {
   "version": "kb-v0",
-  "generated_at": "2026-12-14T05:43:59.882996+00:00",
+  "generated_at": "2026-12-14T05:44:10.647267+00:00",
   "entries": 79,
   "queries": 50,
   "kinds": {
@@ -14,7 +14,7 @@
     "mode": 8,
     "key_size": 1
   },
-  "kb_sha256": "9301711a43d11bf01c2d46f2222800df52f7745f506e4c9bc1112c212a77d19b",
+  "kb_sha256": "36e72fbc28e5d225b67734d80a69686cee16b0cd9cc8672bad5cb51d8fe1f216",
   "query_sha256": "f58ef6110ca33d93ad733a786fed8f9db02d71360890dad39b799ce11b4a6957",
   "source_urls": [
     "docs/annotation-guide-v0.13.md",
