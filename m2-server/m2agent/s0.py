@@ -19,10 +19,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from .knowledge import KnowledgeBase, KnowledgeEvidence
 from .tools import BudgetExceeded, ToolError, Toolbox
 from .usage_policy import (
     UsageCandidate, UsageResolution, USAGE_VALUES, USAGE_LOOKUP,
-    normalize_usage, resolve_usage,
+    knowledge_usage_candidates, normalize_usage, resolve_usage,
 )
 
 MAX_ROUNDS = 3
@@ -34,6 +35,7 @@ ALLOWED_TOOLS = {
     "trace_symbol_def",
     "find_calls",
     "lookup_config",
+    "lookup_knowledge",
 }
 
 CRYPTO_FIELDS = ("primitive", "mode", "curve", "key_size")
@@ -135,6 +137,21 @@ Gap task examples:
 - curve missing: {"field":"curve","gap_type":"missing_value","tool":"trace_symbol_def","args":{"symbol":"curve"}}
 - primitive missing: {"field":"primitive","gap_type":"missing_value","tool":"grep_repo","args":{"pattern":"AES|RSA|ECDSA|HMAC|ML-KEM|ML-DSA"}}
 Use only the allowed tools; do not invent tool names.
+"""
+
+KNOWLEDGE_RULES = """
+Knowledge evidence rules (only active when the knowledge layer is enabled):
+- Evidence units with kind="knowledge" are public API/standard semantics, not
+  source-code evidence.
+- Knowledge may support usage_candidates and semantic API/protocol mappings.
+- Knowledge MUST NOT be cited as the sole evidence for primitive/mode/curve/
+  key_size; those fields still need source-file evidence ids.
+- Never copy a default size or example size from knowledge as the code's actual
+  key_size.
+- You may request the lookup_knowledge tool with args:
+  {"query": "...", "kind": "any|api|protocol|standard|parameter",
+   "context": {"calls": [...], "imports": [...], "context": "..."}, "top_k": 3}
+  when an API/protocol semantic mapping is needed.
 """
 
 
@@ -259,7 +276,7 @@ class S0Result:
     status: str  # accepted | abstain
     fact: dict[str, Any]
     field_evidence: dict[str, list[str]]
-    evidence: list[EvidenceUnit]
+    evidence: list[Any]
     gaps: list[EvidenceGap]
     rounds: int
     tool_calls: int
@@ -654,8 +671,10 @@ def validate_crypto_fact(
         if value is None:
             continue
         ids = field_evidence.get(field_name) or []
-        if _ids_support(ids, field_name, evidence_by_id):
-            filtered[field_name] = ids
+        source_ids = [eid for eid in ids
+                      if not _is_knowledge_unit(evidence_by_id.get(eid))]
+        if source_ids and _ids_support(source_ids, field_name, evidence_by_id):
+            filtered[field_name] = source_ids
             continue
         if field_name in {"primitive", "key_size", "curve"}:
             gaps.append(EvidenceGap(
@@ -686,10 +705,24 @@ def validate_crypto_fact(
     return fact, filtered, clean_gaps, dropped
 
 
-def _ids_support(ids: list[str], field_name: str, evidence_by_id: dict[str, EvidenceUnit]) -> bool:
+def _is_knowledge_unit(unit: Any) -> bool:
+    if unit is None:
+        return False
+    if isinstance(unit, dict):
+        return str(unit.get("kind") or "") == "knowledge"
+    return str(getattr(unit, "kind", "") or "") == "knowledge"
+
+
+def _ids_support(ids: list[str], field_name: str, evidence_by_id: dict[str, Any]) -> bool:
     for evidence_id in ids:
         unit = evidence_by_id.get(evidence_id)
-        if unit is not None and (field_name in unit.supports or not unit.supports):
+        if unit is None:
+            continue
+        # Knowledge evidence is semantic context, never source-code evidence
+        # for crypto fact fields.
+        if _is_knowledge_unit(unit):
+            continue
+        if field_name in unit.supports or not unit.supports:
             return True
     return False
 
@@ -709,8 +742,10 @@ def validate_fact(
         if value is None:
             continue
         ids = field_evidence.get(field_name) or []
-        if _ids_support(ids, field_name, evidence_by_id):
-            filtered[field_name] = ids
+        source_ids = [eid for eid in ids
+                      if not _is_knowledge_unit(evidence_by_id.get(eid))]
+        if source_ids and _ids_support(source_ids, field_name, evidence_by_id):
+            filtered[field_name] = source_ids
             continue
         if field_name in {"primitive", "usage"} or field_name in {"key_size", "curve"}:
             gaps.append(EvidenceGap(
@@ -868,6 +903,16 @@ def _default_task_args(tool: str, gap: EvidenceGap, ticket: Any) -> dict[str, An
         return {"symbol": candidate.get("call") or gap.field}
     if tool == "grep_repo":
         return {"pattern": gap.field or "AES|RSA|ECDSA|HMAC|ML-KEM|ML-DSA", "max_hits": 20}
+    if tool == "lookup_knowledge":
+        candidate = _get(ticket, "candidate", {}) or {}
+        call = candidate.get("call") if isinstance(candidate, dict) else ""
+        primitive = candidate.get("primitive") if isinstance(candidate, dict) else ""
+        query = str(call or file or gap.field or "")
+        context = {
+            "calls": [str(call)] if call else [],
+            "context": " ".join(str(x) for x in [gap.why, gap.field, primitive, call] if x),
+        }
+        return {"query": query, "kind": "any", "context": context, "top_k": 3}
     return {}
 
 
@@ -909,6 +954,7 @@ _NO_RESULT = {
     "(no call sites)",
     "(config key not found)",
     "(no hits)",
+    "(no knowledge hits)",
 }
 
 _ALTERNATE_TOOLS = {
@@ -1001,6 +1047,95 @@ def _make_unit(evidence_id: str, gap: EvidenceGap, observation: str, ticket: Any
 
 
 # ---------------------------------------------------------------------------
+# Knowledge helpers
+# ---------------------------------------------------------------------------
+
+
+def _knowledge_query_args(
+    ticket: Any,
+    map_context: dict[str, Any],
+    preview: str,
+    seed: dict[str, Any],
+    *,
+    top_k: int,
+    kind: str = "any",
+) -> dict[str, Any]:
+    candidate = _get(ticket, "candidate", {}) or {}
+    if not isinstance(candidate, dict):
+        try:
+            candidate = candidate.model_dump()
+        except Exception:
+            candidate = {}
+    call = str(candidate.get("call") or "")
+    file_rel = str(_get(ticket, "file") or "")
+    imports = list(map_context.get("imports") or [])
+    context_text = "\n".join([
+        file_rel,
+        str(_get(ticket, "difficulty") or ""),
+        json.dumps(candidate, ensure_ascii=False),
+        json.dumps(seed or {}, ensure_ascii=False),
+        preview[:4000],
+        "\n".join(imports[:30]),
+        "\n".join(map_context.get("classes") or []),
+        str(map_context.get("enclosing_scope") or ""),
+    ])
+    return {
+        "query": call or file_rel,
+        "kind": kind or "any",
+        "context": {
+            "calls": [call] if call else [],
+            "imports": imports[:30],
+            "context": context_text,
+            "file": file_rel,
+            "primitive": seed.get("primitive") if isinstance(seed, dict) else None,
+        },
+        "top_k": int(top_k or 0),
+    }
+
+
+def _parse_knowledge_hits(observation: str) -> list[KnowledgeEvidence]:
+    try:
+        payload = json.loads(observation)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return []
+    if isinstance(payload, dict):
+        payload = [payload]
+    if not isinstance(payload, list):
+        return []
+    out: list[KnowledgeEvidence] = []
+    for item in payload:
+        if not isinstance(item, dict) or not item.get("kb_id"):
+            continue
+        try:
+            out.append(KnowledgeEvidence.from_dict(item))
+        except Exception:
+            continue
+    return out
+
+
+def _attach_knowledge_hit(
+    hit: KnowledgeEvidence,
+    knowledge_evidence: list[KnowledgeEvidence],
+    evidence: list[Any],
+    known_kb_ids: set[str],
+    knowledge_base: Optional[KnowledgeBase] = None,
+) -> bool:
+    if not isinstance(hit, KnowledgeEvidence) or hit.kb_id in known_kb_ids:
+        return False
+    if knowledge_base is not None:
+        # Re-verify even if the serialized hit says verified=True.
+        result = knowledge_base.verify_evidence(hit)
+        if not result.passed:
+            return False
+        hit.verified = True
+    hit.evidence_id = f"ev_kb_{len(knowledge_evidence) + 1}"
+    known_kb_ids.add(hit.kb_id)
+    knowledge_evidence.append(hit)
+    evidence.append(hit)
+    return True
+
+
+# ---------------------------------------------------------------------------
 # Main loop
 # ---------------------------------------------------------------------------
 
@@ -1022,15 +1157,19 @@ def run_s0(
     trace_modulus: bool = False,
     trace_recursive_constants: bool = False,
     repository_map: Optional[RepoMap] = None,
+    knowledge_base: Optional[KnowledgeBase] = None,
+    knowledge_top_k: int = 3,
+    knowledge_kind: str = "any",
 ) -> S0Result:
-    box = Toolbox(repo_root, max_calls=max_tool_calls)
+    box = Toolbox(repo_root, max_calls=max_tool_calls,
+                  knowledge_base=knowledge_base)
     repo_map = repository_map or RepoMap(repo_root)
 
     file_rel = _get(ticket, "file")
     line = int(_get(ticket, "line"))
     preview = box.preview(file_rel, line, radius=25)
 
-    evidence: list[EvidenceUnit] = [
+    evidence: list[Any] = [
         EvidenceUnit(
             evidence_id="ev_0",
             kind="local",
@@ -1065,11 +1204,23 @@ def run_s0(
     field_evidence: dict[str, list[str]] = {}
     usage_candidates: list[UsageCandidate] = []
     usage_resolution: Optional[UsageResolution] = None
+    knowledge_evidence: list[KnowledgeEvidence] = []
+    known_kb_ids: set[str] = set()
     rounds = 0
     feedback: list[str] = []
     attempted: set[str] = set()
+    if knowledge_base is not None and knowledge_top_k > 0:
+        kb_args = _knowledge_query_args(
+            ticket, map_context, preview, seed,
+            top_k=knowledge_top_k, kind=knowledge_kind)
+        for hit in knowledge_base.lookup(
+                query=kb_args["query"], kind=kb_args["kind"],
+                context=kb_args["context"], top_k=kb_args["top_k"]):
+            _attach_knowledge_hit(
+                hit, knowledge_evidence, evidence, known_kb_ids, knowledge_base)
     seen_units: set[tuple[str, str, int, str]] = {
-        (u.source_tool, u.file_path, u.start_line, u.summary) for u in evidence
+        (u.source_tool, u.file_path, u.start_line, u.summary)
+        for u in evidence if isinstance(u, EvidenceUnit)
     }
 
     def _result(status: str, reason: Optional[str] = None) -> S0Result:
@@ -1082,7 +1233,8 @@ def run_s0(
 
     for rounds in range(1, max_rounds + 1):
         evidence_by_id = {unit.evidence_id: unit for unit in evidence}
-        messages = build_messages(ticket, map_context, evidence, feedback=feedback, seed=seed)
+        messages = build_messages(ticket, map_context, evidence, feedback=feedback, seed=seed,
+                                  knowledge_enabled=knowledge_base is not None)
         raw = model.generate(messages)
         payload = _extract_json(raw)
         if payload is None:
@@ -1111,6 +1263,12 @@ def run_s0(
         raw_field_evidence = _normalize_field_evidence(payload.get("field_evidence") or {})
         model_gaps = [EvidenceGap.from_dict(g) for g in (payload.get("gaps") or []) if isinstance(g, dict)]
         usage_candidates = _parse_usage_candidates(payload, raw_field_evidence)
+        if knowledge_evidence:
+            seen_usage = {c.usage for c in usage_candidates}
+            for kb_candidate in knowledge_usage_candidates(knowledge_evidence):
+                if kb_candidate.usage not in seen_usage:
+                    usage_candidates.append(kb_candidate)
+                    seen_usage.add(kb_candidate.usage)
 
         fact, field_evidence, validation_gaps, _ = validate_crypto_fact(
             raw_fact, raw_field_evidence, evidence_by_id)
@@ -1118,6 +1276,7 @@ def run_s0(
             ids = field_evidence.get("primitive") or []
             backed = any(
                 evidence_by_id.get(eid) is not None
+                and not _is_knowledge_unit(evidence_by_id[eid])
                 and evidence_by_id[eid].source_tool not in {"preview", "repo_map"}
                 for eid in ids
             )
@@ -1137,7 +1296,8 @@ def run_s0(
                 "L4/test code forces Test_Vector")
         else:
             usage_resolution = resolve_usage(
-                ticket, fact, usage_candidates, evidence, map_context)
+                ticket, fact, usage_candidates, evidence, map_context,
+                knowledge_evidence=knowledge_evidence)
             fact["usage"] = usage_resolution.value or "Unknown"
         gaps = []
         seen_gap_fields: set[str] = set()
@@ -1161,7 +1321,7 @@ def run_s0(
 
         feedback = [f"{g.field}: {g.why}" for g in gaps][:4]
 
-        new_units: list[EvidenceUnit] = []
+        new_units: list[Any] = []
         executed = 0
         for gap in gaps:
             if executed >= max_tasks_per_round:
@@ -1187,6 +1347,15 @@ def run_s0(
                     return False
                 if observation.strip() in _NO_RESULT:
                     return False
+                if candidate_gap.tool == "lookup_knowledge":
+                    added = False
+                    for hit in _parse_knowledge_hits(observation):
+                        if _attach_knowledge_hit(
+                                hit, knowledge_evidence, evidence, known_kb_ids,
+                                knowledge_base):
+                            new_units.append(hit)
+                            added = True
+                    return added
                 evidence_id = f"ev_{len(evidence)}"
                 unit = _make_unit(evidence_id, candidate_gap, observation, ticket,
                                   candidate_gap.tool)
@@ -1269,10 +1438,11 @@ def run_s0(
 def build_messages(
     ticket: Any,
     map_context: dict[str, Any],
-    evidence: list[EvidenceUnit],
+    evidence: list[Any],
     *,
     feedback: Optional[list[str]] = None,
     seed: Optional[dict[str, Any]] = None,
+    knowledge_enabled: bool = False,
 ) -> list[dict[str, str]]:
     ticket_view = {
         "ticket_id": _get(ticket, "ticket_id"),
@@ -1293,7 +1463,8 @@ def build_messages(
     if feedback:
         user += "\n\nPrevious validation feedback (fix these or emit a gap):\n- " + "\n- ".join(feedback)
     user += "\n\nSynthesize the fact or list the missing evidence gaps."
-    return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}]
+    system = SYSTEM_PROMPT + (KNOWLEDGE_RULES if knowledge_enabled else "")
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
 def summarize_tool_output(

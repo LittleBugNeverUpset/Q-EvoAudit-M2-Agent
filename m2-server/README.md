@@ -267,6 +267,24 @@ RUN_BASE=m4_w4_d10_s2_gap_general REPS=2 \
   bash scripts/run_s0_candidate.sh
 ```
 
+D13.2 起 S0 支持可选知识层（默认关闭；无 KB baseline 行为不变）：
+
+```bash
+# 带 KB v1 运行（每次自动注入 top-k 知识证据）
+RUN=m4_w4_s0_smoke120_d13_kb \
+TICKETS=data/tickets_w4_power120.jsonl LIMIT=0 \
+MODEL=qwen2.5-coder:14b NUM_CTX=8192 \
+KNOWLEDGE_BASE=data/knowledge/crypto_kb_v1.jsonl KNOWLEDGE_TOP_K=3 \
+  bash scripts/run_s0_smoke.sh
+
+# 也支持 CLI 直接指定：
+# --knowledge-base data/knowledge/crypto_kb_v1.jsonl --knowledge-top-k 3
+```
+
+知识证据以 `kind="knowledge"` 写入 `results.jsonl` 的 `evidence`，可用于
+usage/API 语义参考，但不能替代 crypto 字段的源码证据。`meta.txt` 会记录
+`knowledge_base` / `knowledge_top_k` / `knowledge_kind`。
+
 输出：`../results/<RUN>/{results.jsonl,summary.json,meta.txt}`。
 看 `status`、`rounds`、`tool_calls`、`gaps`、`evidence`，并与
 `data-module/annotations/pilot/adjudicated_real_batch*.jsonl` 对齐统计。
@@ -312,7 +330,8 @@ RUN_BASE=m4_w4_d10_s2_gap_general REPS=2 \
 {"action": "final", "resolution": "Abstain", "abstain_reason": "value is runtime-configurable"}
 ```
 
-工具：`inspect_code_window` / `grep_repo` / `trace_symbol_def` / `find_calls` / `lookup_config`。
+工具：`inspect_code_window` / `grep_repo` / `trace_symbol_def` / `find_calls` / `lookup_config`；
+D13.2 起可选 `lookup_knowledge`（仅在配置 KB 时可用）。
 每条 ticket 最多 4 次工具调用（初始窗口不计）。
 
 ## 8. 隐私与安全

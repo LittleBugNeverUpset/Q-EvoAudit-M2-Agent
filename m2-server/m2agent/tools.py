@@ -18,6 +18,7 @@ Design rules
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,11 +53,13 @@ def _compile(pattern: str) -> re.Pattern[str]:
 
 
 class Toolbox:
-    def __init__(self, repo_root: str | Path, *, max_calls: int = 4) -> None:
+    def __init__(self, repo_root: str | Path, *, max_calls: int = 4,
+                 knowledge_base: Any = None) -> None:
         self.repo_root = Path(repo_root).resolve()
         if not self.repo_root.is_dir():
             raise ToolError(f"repo root is not a directory: {self.repo_root}")
         self.max_calls = max_calls
+        self.knowledge_base = knowledge_base
         self.calls: list[ToolCall] = []
 
     # -- path handling -----------------------------------------------------
@@ -173,6 +176,17 @@ class Toolbox:
                         return "\n".join(hits)
         return "\n".join(hits) if hits else "(config key not found)"
 
+    def lookup_knowledge(self, query: str = "", kind: str = "any",
+                         context: Any = None, top_k: int = 3) -> str:
+        """Retrieve structured crypto knowledge as JSON observations."""
+        if self.knowledge_base is None:
+            raise ToolError("knowledge base not configured")
+        hits = self.knowledge_base.lookup(
+            query=query or "", kind=kind or "any", context=context, top_k=top_k)
+        if not hits:
+            return "(no knowledge hits)"
+        return json.dumps([h.to_dict() for h in hits], ensure_ascii=False)
+
     # -- dispatch / budget -------------------------------------------------
 
     _TOOLS: dict[str, Callable[..., str]] = {
@@ -181,6 +195,7 @@ class Toolbox:
         "trace_symbol_def": trace_symbol_def,
         "find_calls": find_calls,
         "lookup_config": lookup_config,
+        "lookup_knowledge": lookup_knowledge,
     }
 
     def call(self, name: str, args: dict[str, Any] | None = None) -> str:

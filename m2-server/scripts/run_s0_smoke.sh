@@ -13,6 +13,9 @@ SCAFFOLD_CONFIG=${SCAFFOLD_CONFIG:-}
 NUM_CTX=${NUM_CTX:-8192}
 MAX_TOKENS=${MAX_TOKENS:-4096}
 THINK=${THINK:-auto}
+KNOWLEDGE_BASE=${KNOWLEDGE_BASE:-}
+KNOWLEDGE_TOP_K=${KNOWLEDGE_TOP_K:-3}
+KNOWLEDGE_KIND=${KNOWLEDGE_KIND:-any}
 OUT=${OUT:-../results/$RUN/results.jsonl}
 RUN_DIR=$(dirname "$OUT")
 mkdir -p "$RUN_DIR"
@@ -28,6 +31,12 @@ mkdir -p "$RUN_DIR"
   echo "num_ctx: $NUM_CTX"
   echo "max_tokens: $MAX_TOKENS"
   echo "think: $THINK"
+  echo "knowledge_base: ${KNOWLEDGE_BASE:-none}"
+  echo "knowledge_top_k: $KNOWLEDGE_TOP_K"
+  echo "knowledge_kind: $KNOWLEDGE_KIND"
+  if [ -n "$KNOWLEDGE_BASE" ] && [ -f "$KNOWLEDGE_BASE" ]; then
+    echo "knowledge_base_sha256: $(sha256sum "$KNOWLEDGE_BASE" | cut -d' ' -f1)"
+  fi
   echo "backend: ollama"
 } > "$RUN_DIR/meta.txt"
 
@@ -40,6 +49,9 @@ if [ -n "$SCAFFOLD_CONFIG" ]; then
 fi
 if [ -n "$CONSTRUCTOR_MODEL" ]; then
   ARGS+=(--constructor-model "$CONSTRUCTOR_MODEL")
+fi
+if [ -n "$KNOWLEDGE_BASE" ]; then
+  ARGS+=(--knowledge-base "$KNOWLEDGE_BASE" --knowledge-top-k "$KNOWLEDGE_TOP_K" --knowledge-kind "$KNOWLEDGE_KIND")
 fi
 
 python -m m2agent.s0_cli "${ARGS[@]}" | tee "$RUN_DIR/summary.json"

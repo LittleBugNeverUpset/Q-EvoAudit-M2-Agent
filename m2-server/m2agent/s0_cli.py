@@ -9,12 +9,14 @@ Example:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
 from collections import Counter
 from pathlib import Path
 
+from .knowledge import ALLOWED_KINDS, KnowledgeBase, KnowledgeError
 from .models import ModelError, OllamaModel, OpenAICompatModel
 from .s0 import S0_OUTPUT_SCHEMA, run_s0, RepoMap
 
@@ -53,6 +55,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="max generated tokens (num_predict)")
     ap.add_argument("--think", choices=["auto", "true", "false"], default="auto",
                     help="Ollama thinking mode; false for strict JSON")
+    ap.add_argument("--knowledge-base", default=None,
+                    help="path to reviewed KB JSONL (e.g. data/knowledge/crypto_kb_v1.jsonl)")
+    ap.add_argument("--knowledge-top-k", type=int, default=None,
+                    help="number of knowledge hits injected per ticket (default 3)")
+    ap.add_argument("--knowledge-kind", default=None,
+                    help="knowledge kind filter: any|api|protocol|standard|parameter")
     args = ap.parse_args(argv)
 
     config = {}
@@ -60,6 +68,7 @@ def main(argv: list[str] | None = None) -> int:
         config = _load_scaffold_config(args.scaffold_config)
     s0_cfg = config.get("S0") or {}
     s2_cfg = config.get("S2") or {}
+    s5_cfg = config.get("S5") or {}
     max_rounds = args.max_rounds if args.max_rounds is not None else int(s0_cfg.get("max_rounds", 3))
     max_tool_calls = (args.max_tool_calls if args.max_tool_calls is not None
                       else int(s0_cfg.get("max_tool_calls", 8)))
@@ -73,6 +82,35 @@ def main(argv: list[str] | None = None) -> int:
     trace_constants = bool(s2_cfg.get("trace_constants", False))
     trace_modulus = bool(s2_cfg.get("trace_modulus", False))
     trace_recursive = bool(s2_cfg.get("trace_recursive_constants", False))
+    knowledge_path = (args.knowledge_base if args.knowledge_base is not None
+                      else (s5_cfg.get("knowledge_base") or None))
+    if args.knowledge_top_k is not None:
+        knowledge_top_k = args.knowledge_top_k
+    elif s5_cfg.get("max_hits") is not None:
+        knowledge_top_k = int(s5_cfg["max_hits"])
+    elif s5_cfg.get("top_k") is not None:
+        knowledge_top_k = int(s5_cfg["top_k"])
+    else:
+        knowledge_top_k = 3
+    knowledge_kind = (args.knowledge_kind if args.knowledge_kind is not None
+                      else str(s5_cfg.get("kind") or "any"))
+    if knowledge_kind not in ALLOWED_KINDS:
+        raise SystemExit(f"invalid knowledge kind: {knowledge_kind!r}")
+    if knowledge_top_k < 0:
+        raise SystemExit(f"knowledge top_k must be >= 0, got {knowledge_top_k}")
+    kb = None
+    kb_sha256 = None
+    if knowledge_path:
+        try:
+            kb = KnowledgeBase(knowledge_path)
+        except KnowledgeError as exc:
+            raise SystemExit(str(exc))
+        kb_errors = kb.validate_all()
+        if kb_errors:
+            preview = "; ".join(f"{kid}: {reason}" for kid, reason in kb_errors[:5])
+            raise SystemExit(
+                f"knowledge base verification failed for {len(kb_errors)} entries: {preview}")
+        kb_sha256 = hashlib.sha256(Path(knowledge_path).read_bytes()).hexdigest()
 
     tickets = _load(Path(args.tickets))
     if args.limit:
@@ -102,6 +140,7 @@ def main(argv: list[str] | None = None) -> int:
     counts: Counter = Counter()
     usage_counts: Counter = Counter()
     resolution_counts: Counter = Counter()
+    knowledge_counts: Counter = Counter()
     errors = []
     started = time.monotonic()
 
@@ -127,6 +166,9 @@ def main(argv: list[str] | None = None) -> int:
                     trace_modulus=trace_modulus,
                     trace_recursive_constants=trace_recursive,
                     repository_map=repo_map,
+                    knowledge_base=kb,
+                    knowledge_top_k=knowledge_top_k,
+                    knowledge_kind=knowledge_kind,
                 )
             except (ModelError, RuntimeError, OSError) as exc:
                 counts["error"] += 1
@@ -139,13 +181,23 @@ def main(argv: list[str] | None = None) -> int:
             method = result.usage_resolution.method if result.usage_resolution else "none"
             usage_counts[method] += 1
             resolution_counts[result.resolution_status()] += 1
+            kb_hits = sum(1 for e in result.evidence
+                          if getattr(e, "kind", "") == "knowledge")
+            knowledge_counts[kb_hits] += 1
             print(f"[{i}/{len(tickets)}] {ticket['ticket_id']} {result.status} "
-                  f"rounds={result.rounds} tools={result.tool_calls} usage={method}",
+                  f"rounds={result.rounds} tools={result.tool_calls} "
+                  f"kb={kb_hits} usage={method}",
                   file=sys.stderr)
 
     summary = {"tickets": len(tickets), "outcomes": dict(counts),
                "usage_resolution": dict(usage_counts),
                "resolution_status": dict(resolution_counts),
+               "knowledge_counts": dict(knowledge_counts),
+               "knowledge_base": str(Path(knowledge_path).resolve()) if knowledge_path else None,
+               "knowledge_base_sha256": kb_sha256,
+               "knowledge_entries": len(kb) if kb is not None else 0,
+               "knowledge_top_k": knowledge_top_k if kb is not None else 0,
+               "knowledge_kind": knowledge_kind if kb is not None else None,
                "scaffold_config": args.scaffold_config,
                "num_ctx": args.num_ctx,
                "max_tokens": args.max_tokens,
@@ -159,6 +211,7 @@ def main(argv: list[str] | None = None) -> int:
                                "trace_constants": trace_constants,
                                "trace_modulus": trace_modulus,
                                "trace_recursive_constants": trace_recursive},
+               "knowledge_enabled": kb is not None,
                "errors": errors,
                "elapsed_s": round(time.monotonic() - started, 2), "out": str(out)}
     print(json.dumps(summary, ensure_ascii=False, indent=2))

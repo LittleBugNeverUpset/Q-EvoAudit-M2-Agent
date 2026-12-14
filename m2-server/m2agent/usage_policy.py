@@ -5,8 +5,9 @@ semantic cues and evidence. It never calls a model and never uses repo/file
 whitelists.
 
 Priority (highest first):
-  test_rule > jwt_token > kem_dh > tls_ssh > auth_signature
-  > at_rest > checksum > password > candidate_vote > unknown
+  test_rule > jwt_token (policy) > jwt_token (KB) > kem_dh > tls_ssh
+  > rfc6979 > auth_signature > at_rest > checksum > password
+  > knowledge_candidate > candidate_vote > unknown
 """
 
 from __future__ import annotations
@@ -133,6 +134,8 @@ def _text(ticket: Any, evidence: Iterable[Any], map_context: dict[str, Any] | No
             if value:
                 parts.append(str(value))
     for unit in evidence or []:
+        if str(_get(unit, "kind", "") or "") == "knowledge":
+            continue
         parts.append(str(_get(unit, "summary", "")))
         parts.append(str(_get(unit, "file_path", "")))
         parts.append(str(_get(unit, "raw_code", ""))[:600])
@@ -204,16 +207,55 @@ def _vote(candidates: list[UsageCandidate], text: str, evidence: Iterable[Any]) 
                            "top candidate has cue/evidence support", top.cue)
 
 
+def knowledge_usage_candidates(knowledge_evidence: Iterable[Any] | None) -> list[UsageCandidate]:
+    """Turn verified knowledge usage assertions into UsageCandidate objects."""
+    out: list[UsageCandidate] = []
+    seen: set[str] = set()
+    for item in knowledge_evidence or []:
+        if isinstance(item, dict):
+            supports = item.get("supports")
+            assertions = item.get("assertions") or {}
+            if supports is None:
+                supports = assertions.get("supports") or []
+            eid = str(item.get("evidence_id") or "")
+            kb_id = str(item.get("kb_id") or "")
+            try:
+                confidence = float(item.get("confidence") or 0.0)
+            except (TypeError, ValueError):
+                confidence = 0.0
+        else:
+            supports = list(getattr(item, "supports", []) or [])
+            assertions = getattr(item, "assertions", {}) or {}
+            eid = str(getattr(item, "evidence_id", "") or "")
+            kb_id = str(getattr(item, "kb_id", "") or "")
+            try:
+                confidence = float(getattr(item, "confidence", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                confidence = 0.0
+        if "usage" not in set(supports):
+            continue
+        for raw in assertions.get("usage_candidates") or []:
+            usage = normalize_usage(raw)
+            if usage is None or usage in seen:
+                continue
+            seen.add(usage)
+            out.append(UsageCandidate(
+                usage, [eid] if eid else [], confidence, f"kb:{kb_id}"))
+    return out
+
+
 def resolve_usage(
     ticket: Any,
     fact: dict[str, Any] | Any,
     candidates: Iterable[Any],
     evidence: Iterable[Any],
     map_context: dict[str, Any] | None = None,
+    knowledge_evidence: Iterable[Any] | None = None,
 ) -> UsageResolution:
     """Resolve usage from semantic cues, evidence and candidates."""
     primitive = str(_get(fact, "primitive") or "")
     cands = _candidate_list(candidates)
+    kb_cands = knowledge_usage_candidates(knowledge_evidence)
     text = _text(ticket, evidence, map_context)
 
     # 1. Test code / L4 / test vectors.
@@ -228,6 +270,13 @@ def resolve_usage(
     if jwt_cue and (primitive == "HMAC" or (primitive in SIGNATURE_PRIMITIVES and token_cue)):
         return _result("Token_Signing", "policy", "jwt_token_signing", cands,
                        0.9, "JWT/JWS context maps to Token_Signing", jwt_cue.group(0))
+
+    # 2b. Knowledge-backed token signing (e.g. RFC 8037 EdDSA + JWS).
+    kb_token = next((c for c in kb_cands if c.usage == "Token_Signing"), None)
+    if kb_token is not None:
+        return _result("Token_Signing", "knowledge", "kb_token_signing", kb_cands,
+                       kb_token.confidence or 0.85,
+                       "knowledge base maps the context to Token_Signing", kb_token.cue)
 
     # 3. KEM / DH key exchange.
     if primitive in KEM_PRIMITIVES or primitive in DH_PRIMITIVES:
@@ -286,6 +335,14 @@ def resolve_usage(
     if password_cue:
         return _result("Password_Hashing", "policy", "password_hashing",
                        cands, 0.85, "password/KDF context", password_cue.group(0))
+
+    # 8b. Knowledge fallback after deterministic policies.
+    if kb_cands:
+        top = max(kb_cands, key=lambda c: c.confidence)
+        if top.confidence >= 0.5:
+            return _result(top.usage, "knowledge", "kb_usage", kb_cands,
+                           top.confidence,
+                           "knowledge base supplies a usage candidate", top.cue)
 
     # 9. Candidate vote.
     return _vote(cands, text, evidence)

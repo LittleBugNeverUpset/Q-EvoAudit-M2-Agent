@@ -1,4 +1,4 @@
-# Crypto KB v0（D13.1）
+# Crypto KB v1（D13.2 接入版）
 
 > 结构化密码语义知识库，供 `lookup_knowledge` 工具使用。  
 > 不是标签库，不是 RAG 文档堆；是带 source/quote/supports 的**可验证条目**。
@@ -7,95 +7,41 @@
 
 | 文件 | 内容 |
 |------|------|
-| `crypto_kb_v0.jsonl` | 79 条知识条目 |
-| `crypto_kb_query_eval_v0.jsonl` | 50 条 query → expected KB/usage |
-| `crypto_kb_manifest.json` | 数量/类型/SHA-256/来源 |
-| `build_crypto_kb.py` | 生成与校验脚本（在 `data-module/tools/`） |
+| `crypto_kb_v1.jsonl` | **103 条 reviewed exact-quote 知识条目** |
+| `crypto_kb_v1_manifest.json` | 数量/类型/复核统计/SHA-256 |
+| `crypto_kb_query_eval_v1.jsonl` | 50 条 query → expected KB |
+| `sources/*.txt` | 本地公开文档文本快照（用于 quote 校验） |
+| `sources/manifest.json` | URL/license/sha256/snapshot |
+| `crypto_kb_v0.jsonl` | 旧 seed（仅历史/集成测试，不能用于 baseline） |
+| `crypto_kb_query_eval_v0.jsonl` | v0 seed query eval |
 
-## 规模
+## v1 规模
 
 ```text
-entries = 79
-kinds:
-  protocol = 25
-  api = 35
-  parameter = 19
-queries = 50
-supports:
-  usage = 31
-  primitive = 38
-  mode = 8
-  key_size = 1
+entries = 103
+kinds: api 78 / parameter 19 / standard 4 / protocol 2
+exact_quotes = 103/103
+review: 120 = 69 accept + 34 revise + 2 reject + 15 needs_source
+query eval: 50/50 top-1
+supports: primitive 79 / mode 38 / curve 3 / key_size 1 / usage 2
 ```
 
-## 覆盖范围
+关键限制：只有 2 条知识支持 `usage`（RFC 6979 / RFC 8037）；JWT/JWE/JWS/JWK
+协议 usage 条目因 quote 截断未合并。
 
-### 协议 → usage
+## 工具接口
 
-- JWT/JWS → Token_Signing
-- JWE/TLS/SSH → Data_In_Transit_Encryption
-- FIDO/CTAP/RFC6979 → Authentication_Signature
-- PBKDF2/bcrypt/argon2 → Password_Hashing
-- checksum/ETag → Non_Security_Checksum
-- cache key → Cache_Key
-- tests → Test_Vector
-- keystore/at-rest → Data_At_Rest_Encryption
-- KEM/DH/ECDH → Key_Exchange
+`m2agent/knowledge.py` 提供：
 
-### API → primitive/mode
+- `KnowledgeBase(path)`：加载 JSONL，校验条目/quote；
+- `lookup(query, kind="any", context=..., top_k=3)`：结构化匹配
+  `calls_any` / `imports_any` / `context_any`，返回 `KnowledgeEvidence`；
+- `verify_knowledge_evidence(kb, item)`：检查 kb_id、exact quote span、
+  supports、assertions、do_not_assert、license。
 
-- JCA：Cipher/KeyPairGenerator/KeyGenerator/SecretKeySpec/MessageDigest/Mac/Signature/KeyFactory/KeyAgreement
-- JOSE：jwt.encode/jws.sign/jwe.encrypt
-- pyca/cryptography：AESGCM/ChaCha20Poly1305/rsa/ec/hashes/hmac
-- OpenSSL：EVP_aes_256_gcm/EVP_sha256/RSA_generate_key_ex
-- BouncyCastle：AESEngine/RSAKeyPairGenerator/HMac/SHA256Digest
-- Python stdlib：hashlib/hmac
-
-### 参数语义
-
-- RSA/DH/DSA/AES/3DES/DES/ChaCha20 key size
-- ML-KEM/ML-DSA/SLH-DSA 参数集
-- EC 曲线名
-- IV vs key_size
-- modulus vs private exponent
-- HMAC 命名
-- SHA-1/MD5 语境
-- RSA scheme / AES mode / JWT alg 别名
-
-## Schema
-
-```json
-{
-  "kb_id": "kb_jwt_token_signing",
-  "kind": "protocol|api|parameter",
-  "match": {
-    "calls_any": ["jwt.encode"],
-    "imports_any": ["jwt"],
-    "context_any": ["jwt", "jws"]
-  },
-  "assertions": {
-    "primitive": "HMAC",
-    "mode": "HMAC-SHA256",
-    "key_size": 256,
-    "usage_candidates": ["Token_Signing"],
-    "supports": ["primitive", "usage"]
-  },
-  "constraints": {
-    "do_not_assert": ["key_size"],
-    "allowed_key_sizes": [128, 192, 256],
-    "allowed_modes": ["ML-KEM-768"]
-  },
-  "source": {
-    "title": "RFC 7518",
-    "url": "https://datatracker.ietf.org/doc/html/rfc7518",
-    "quote": "HS256 = HMAC using SHA-256.",
-    "quote_type": "exact|paraphrase|api_signature",
-    "license": "IETF Trust"
-  },
-  "confidence": 0.9,
-  "version": "kb-v0"
-}
-```
+`m2agent/tools.py` 新增 `lookup_knowledge` 工具（需要配置 KB）。
+S0 在 `knowledge_base` 配置时自动注入 top-k 知识证据到 prompt，并将
+`kind="knowledge"` 证据写入结果；知识证据**不能**作为 crypto 字段的源码证据。
 
 ## 约束
 
@@ -106,38 +52,19 @@ supports:
 - key_size 不允许由“默认值/常见值”直接填；
 - KB 内容冻结，S5 只改检索策略。
 
-## 来源与许可
-
-- Q-EvoAudit 标注指南 v0.13（项目内部）；
-- RFC 7515/7516/7517/7518/7519、RFC 6979（IETF Trust）；
-- NIST FIPS 203/204/205（public domain）；
-- JCA、pyca、OpenSSL、BouncyCastle 文档（see source）；
-- 每条条目记录 `source.title/url/quote/license/quote_type`。
-
 ## 污染控制
 
 - 未索引 W4-heldout / test_v1 源码；
 - 未写入 300 条共识标签；
 - 未写入任何 ticket ID；
-- 条目是公开标准/API 文档的短引用或语义映射。
+- 条目来自公开标准/API 文档的逐字短引用。
 
-## 当前限制
+## 复现/校验
 
-1. `quote_type=paraphrase` 的条目还不能做逐字校验，D13.2 需要 Verifier 支持；
-2. API 匹配主要基于 call/context 字符串，尚未接 RepoMap；
-3. 参数条目只给 allowed values，不直接填 fact；
-4. 79 条只覆盖常见 API，不是完整标准库；
-5. 尚未做向量索引/检索；D13.1 只交付结构化 KB。
-
-## 复现
+在主工作区 `data-module/tools/` 中生成与校验后，将 v1 与 `sources/*.txt`
+同步到本目录。服务器端测试：
 
 ```bash
-conda run -n Q-EvoAudit_env python data-module/tools/build_crypto_kb.py
+cd deploy/m2-server
+conda run -n Q-EvoAudit_env python -m pytest tests/test_knowledge.py -q
 ```
-
-脚本会：
-
-1. 校验 schema；
-2. 写 JSONL；
-3. 写 query eval；
-4. 写 manifest（SHA-256）。
