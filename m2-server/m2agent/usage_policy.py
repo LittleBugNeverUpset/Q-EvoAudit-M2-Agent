@@ -244,6 +244,24 @@ def knowledge_usage_candidates(knowledge_evidence: Iterable[Any] | None) -> list
     return out
 
 
+def _explicit_token_context(ticket: Any, text: str) -> Optional[str]:
+    """Return an explicit JWS/JWT/EdDSA-alg cue, not a bare 'eddsa' mention.
+
+    ``jose`` alone is excluded because repository/package paths such as
+    ``pqblocks_jose`` contain it; the existing HMAC/JOSE policy still handles
+    that case, and KB Token_Signing requires a specific jwt/jws or alg cue.
+    """
+    local = _local_text(ticket)
+    match = re.search(r"\b(jwt|jws|jsonwebtoken|pyjwt|jjwt)\b", local)
+    if match:
+        return match.group(0)
+    match = re.search(
+        r"\b(?:alg|algorithm)\s*[=:]\s*[\"']?eddsa[\"']?\b", text)
+    if match:
+        return match.group(0)
+    return None
+
+
 def resolve_usage(
     ticket: Any,
     fact: dict[str, Any] | Any,
@@ -257,6 +275,14 @@ def resolve_usage(
     cands = _candidate_list(candidates)
     kb_cands = knowledge_usage_candidates(knowledge_evidence)
     text = _text(ticket, evidence, map_context)
+    token_context = _explicit_token_context(ticket, text)
+    signature_like = primitive == "HMAC" or primitive in SIGNATURE_PRIMITIVES
+    # R5: a KB Token_Signing hint is only allowed with an explicit JWS/JWT
+    # context on a signing/MAC primitive; bare "eddsa"/"ed25519" is not enough.
+    kb_cands = [
+        c for c in kb_cands
+        if c.usage != "Token_Signing" or (token_context and signature_like)
+    ]
 
     # 1. Test code / L4 / test vectors.
     if _is_l4(ticket):
@@ -271,12 +297,14 @@ def resolve_usage(
         return _result("Token_Signing", "policy", "jwt_token_signing", cands,
                        0.9, "JWT/JWS context maps to Token_Signing", jwt_cue.group(0))
 
-    # 2b. Knowledge-backed token signing (e.g. RFC 8037 EdDSA + JWS).
+    # 2b. Knowledge-backed token signing (only with explicit JWS/JWT context,
+    # e.g. EdDSA + alg=EdDSA/JWS — not a generic Ed25519 mention).
     kb_token = next((c for c in kb_cands if c.usage == "Token_Signing"), None)
-    if kb_token is not None:
+    if kb_token is not None and token_context:
         return _result("Token_Signing", "knowledge", "kb_token_signing", kb_cands,
                        kb_token.confidence or 0.85,
-                       "knowledge base maps the context to Token_Signing", kb_token.cue)
+                       "knowledge base maps an explicit JWS/JWT/EdDSA-alg context to Token_Signing",
+                       token_context)
 
     # 3. KEM / DH key exchange.
     if primitive in KEM_PRIMITIVES or primitive in DH_PRIMITIVES:

@@ -114,7 +114,65 @@ def test_lookup_kind_filter_and_top_k():
     assert params[0].constraints.get("allowed_modes") == ["ML-KEM-768"]
 
     two = kb.lookup("SHA-256", top_k=2)
-    assert len(two) == 2
+    # R3 dedupe: bc/std entries with identical assertions collapse to one.
+    assert len(two) == 1
+    assert two[0].assertions.get("primitive") == "SHA-256"
+
+
+def test_build_ticket_query_is_ticket_anchored():
+    from m2agent.knowledge import build_ticket_query
+    from m2agent.s0 import seed_fact
+
+    ticket = {
+        "ticket_id": "T-test", "file": "src/A.java", "line": 100,
+        "candidate": {
+            "primitive": "AES", "call": "Cipher.getInstance",
+            "unresolved_slots": [], "literal_params": {"transformation": "AES/GCM/NoPadding"},
+        },
+    }
+    preview = "\n".join([
+        "src/A.java:75-125",
+        *[f"{n:>3} | {'AES/GCM/NoPadding' if n == 100 else 'unrelated line'}"
+          for n in range(75, 126)],
+    ])
+    map_context = {
+        "imports": ["import javax.crypto.Cipher;", "import java.util.List;",
+                    "import other.irrelevant.Thing;"],
+        "classes": ["A"], "enclosing_scope": "f",
+    }
+    q = build_ticket_query(ticket, preview, map_context, seed_fact(ticket), radius=5)
+    assert q.calls == ["Cipher.getInstance"]
+    assert "AES/GCM/NoPadding" in q.literal_tokens
+    assert q.primitive_seed == "AES"
+    assert q.line == 100 and "AES/GCM/NoPadding" in q.line_content
+    assert "100: AES/GCM/NoPadding" in q.local_context
+    assert "75: unrelated line" not in q.local_context
+    assert any("javax.crypto.Cipher" in line for line in q.imports)
+    assert all("Thing" not in line for line in q.imports)
+
+
+def test_lookup_consistency_filter_and_literal_gating():
+    kb = _kb()
+    # Seed primitive DH must filter a DSA KB entry matched by literal "DSA".
+    hits = kb.lookup(context={
+        "calls": ["KeyPairGenerator.getInstance"],
+        "literal_tokens": ["DSA"],
+        "local_context": "DSA public key",
+        "primitive_seed": "DH",
+    }, top_k=3)
+    assert all(h.kb_id != "kb_v1_std_dsa" for h in hits)
+
+    # Literal HmacSHA256 must not pull sibling HmacSHA384/512 entries from the
+    # surrounding ±5-line block.
+    hits = kb.lookup(context={
+        "calls": ["SecretKeySpec"],
+        "literal_tokens": ["HmacSHA256"],
+        "local_context": 'return new SecretKeySpec(bytes, "HmacSHA384");\n'
+                         'return new SecretKeySpec(bytes, "HmacSHA256");',
+        "primitive_seed": "HMAC",
+    }, top_k=3)
+    assert all(h.kb_id not in {"kb_v1_std_hmacsha384", "kb_v1_std_hmacsha512"}
+               for h in hits)
 
 
 def test_knowledge_verifier_rejects_tampering():
@@ -184,18 +242,24 @@ def test_s0_injects_knowledge_evidence_and_prompt_rules(tmp_path):
     result = run_s0(_ticket(), repo, DummyModel([response]),
                     knowledge_base=kb, knowledge_top_k=2)
     assert result.status == "accepted"
-    knowledge = [e for e in result.evidence if getattr(e, "kind", "") == "knowledge"]
+    knowledge = result.knowledge_hints
     assert knowledge and knowledge[0].kb_id == "kb_v1_jca_aes_gcm_nopadding"
     assert all(e.verified for e in knowledge)
-    assert result.to_dict()["evidence"][-1]["kind"] == "knowledge"
+    assert not any(getattr(e, "kind", "") == "knowledge" for e in result.evidence)
+    row = result.to_dict()
+    assert row["knowledge_hints"][0]["kind"] == "knowledge"
+    assert all(e.get("kind") != "knowledge" for e in row["evidence"])
 
     messages = build_messages(
         _ticket(), {"imports": [], "classes": []}, result.evidence,
-        seed={}, knowledge_enabled=True)
+        seed={}, knowledge_enabled=True, knowledge_hints=result.knowledge_hints)
     assert "Knowledge evidence rules" in messages[0]["content"]
+    assert "Source evidence:" in messages[1]["content"]
+    assert "Knowledge hints" in messages[1]["content"]
     assert "kb_v1_jca_aes_gcm_nopadding" in messages[1]["content"]
     plain = build_messages(_ticket(), {"imports": [], "classes": []}, result.evidence, seed={})
     assert "Knowledge evidence rules" not in plain[0]["content"]
+    assert "Knowledge hints" not in plain[1]["content"]
 
 
 def test_knowledge_cannot_support_crypto_fact_fields(tmp_path):
@@ -265,7 +329,36 @@ def test_s0_knowledge_tool_gap_can_add_knowledge_evidence(tmp_path):
     assert result.tool_calls == 1
     assert any(getattr(e, "kind", "") == "knowledge"
                and getattr(e, "kb_id", "") == "kb_v1_jwa_es256"
-               for e in result.evidence)
+               for e in result.knowledge_hints)
+    assert not any(getattr(e, "kind", "") == "knowledge" for e in result.evidence)
+
+
+def test_s0_heals_knowledge_only_crypto_citations(tmp_path):
+    kb = _kb()
+    repo = _repo(tmp_path)
+    first = json.dumps({
+        "fact": {"primitive": "AES", "mode": "GCM", "curve": None, "key_size": 256},
+        "field_evidence": {"primitive": ["ev_kb_1"], "mode": ["ev_kb_1"],
+                            "key_size": ["ev_0"]},
+        "gaps": [],
+    })
+    second = json.dumps({
+        "fact": {"primitive": "AES", "mode": "GCM", "curve": None, "key_size": 256},
+        "field_evidence": {"primitive": ["ev_2"], "mode": ["ev_3"],
+                            "key_size": ["ev_0"]},
+        "gaps": [],
+    })
+    result = run_s0(
+        _ticket(), repo, DummyModel([first, second]),
+        knowledge_base=kb, knowledge_top_k=1,
+        max_tasks_per_round=2,
+    )
+    assert result.status == "accepted"
+    assert result.field_evidence["primitive"] == ["ev_2"]
+    assert result.field_evidence["mode"] == ["ev_3"]
+    assert set(result.knowledge_audit["knowledge_only_citations"]) == {"primitive", "mode"}
+    assert set(result.knowledge_audit["healed_gaps"]) == {"primitive", "mode"}
+    assert all(e.source_tool == "inspect_code_window" for e in result.evidence[2:])
 
 
 def test_resolve_usage_from_knowledge_token_signing():
@@ -277,17 +370,81 @@ def test_resolve_usage_from_knowledge_token_signing():
     assert cands[0].evidence_ids == [ke.evidence_id]
 
     ticket = {
-        "ticket_id": "T-2026-999999", "file": "src/sign.py", "line": 1,
+        "ticket_id": "T-2026-999999", "file": "src/alg.py", "line": 1,
         "difficulty": "L1_Direct", "l4_subtype": None,
         "candidate": {"primitive": "Ed25519", "call": "eddsa_sign",
                       "unresolved_slots": [], "literal_params": {}},
     }
-    out = resolve_usage(ticket, {"primitive": "Ed25519"}, [], [ke],
+    source_ev = [{
+        "evidence_id": "ev_0", "kind": "local", "source_tool": "preview",
+        "summary": "alg selection", "file_path": "src/alg.py",
+        "raw_code": 'algorithm = "EdDSA"',
+    }]
+    out = resolve_usage(ticket, {"primitive": "Ed25519"}, [], source_ev,
                         knowledge_evidence=[ke])
     assert out.value == "Token_Signing"
     assert out.method == "knowledge"
     assert out.rule == "kb_token_signing"
     assert out.evidence_ids == [ke.evidence_id]
+
+
+def test_r5_kb_token_signing_requires_explicit_protocol_context():
+    kb = _kb()
+    ke = kb.lookup("EdDSA JWS", context={"context": "RFC 8037 EdDSA JWS"}, top_k=1)[0]
+    assert ke.kb_id == "kb_v1_rfc8037_eddsa"
+
+    # T-2026-280003: generic Ed25519 signing must not become Token_Signing.
+    ticket = {
+        "ticket_id": "T-2026-280003",
+        "file": "src/pqblocks_jose/optimized/liboqs_backend.py", "line": 364,
+        "difficulty": "L2_Wrapper", "l4_subtype": None,
+        "candidate": {
+            "primitive": "Ed25519",
+            "call": "_ed25519.Ed25519PrivateKey.from_private_bytes(sk[:32]).sign",
+            "unresolved_slots": [], "literal_params": {},
+        },
+    }
+    out = resolve_usage(ticket, {"primitive": "Ed25519"}, [], [],
+                        knowledge_evidence=[ke])
+    assert out.value == "Authentication_Signature"
+    assert out.rule != "kb_token_signing"
+
+    # T-2026-280004: X25519 key exchange must stay Key_Exchange.
+    ticket = {
+        "ticket_id": "T-2026-280004",
+        "file": "src/pqblocks_jose/optimized/liboqs_backend.py", "line": 335,
+        "difficulty": "L2_Wrapper", "l4_subtype": None,
+        "candidate": {
+            "primitive": "X25519",
+            "call": "_x25519.X25519PrivateKey.from_private_bytes(sk).exchange",
+            "unresolved_slots": [], "literal_params": {},
+        },
+    }
+    out = resolve_usage(ticket, {"primitive": "X25519"}, [], [],
+                        knowledge_evidence=[ke])
+    assert out.value == "Key_Exchange"
+    assert out.rule == "kem_or_dh"
+
+    # T-2026-160007: generic EdDSA signing wrapper must not become Token_Signing.
+    ticket = {
+        "ticket_id": "T-2026-160007",
+        "file": "jwskate/jwa/signature/eddsa.py", "line": 35,
+        "difficulty": "L2_Wrapper", "l4_subtype": None,
+        "candidate": {
+            "primitive": "Ed25519",
+            "call": "ed25519.Ed25519PrivateKey.generate",
+            "unresolved_slots": [], "literal_params": {},
+        },
+    }
+    source_ev = [{
+        "evidence_id": "ev_0", "kind": "local", "source_tool": "preview",
+        "summary": "sign method", "file_path": "jwskate/jwa/signature/eddsa.py",
+        "raw_code": "def sign(self, data: bytes) -> bytes: ...",
+    }]
+    out = resolve_usage(ticket, {"primitive": "Ed25519"}, [], source_ev,
+                        knowledge_evidence=[ke])
+    assert out.value == "Authentication_Signature"
+    assert out.rule != "kb_token_signing"
 
 
 def test_resolve_usage_knowledge_fallback_after_policy():

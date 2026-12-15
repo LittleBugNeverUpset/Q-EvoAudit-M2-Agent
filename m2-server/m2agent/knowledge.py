@@ -52,6 +52,201 @@ class KnowledgeError(RuntimeError):
     """Missing or malformed knowledge base."""
 
 
+def _tget(obj: Any, key: str, default: Any = None) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _candidate_dict(ticket: Any) -> dict[str, Any]:
+    cand = _tget(ticket, "candidate", {}) or {}
+    if isinstance(cand, dict):
+        return cand
+    if hasattr(cand, "model_dump"):
+        try:
+            return dict(cand.model_dump())
+        except Exception:
+            return {}
+    return {}
+
+
+LITERAL_PARAM_KEYS = {
+    "algorithm", "transformation", "parameter_set", "mode", "curve",
+    "padding", "digest", "digestmod", "cipher", "alg", "scheme", "curve_name",
+}
+_PLACEHOLDER_VALUES = {
+    "key_size", "keysize", "bits", "bitsize", "curve", "hash_func", "digestmod",
+    "jcaname", "cipher_type", "algorithm", "algo", "name", "none", "null",
+}
+
+
+def _literal_tokens(candidate: dict[str, Any], seed: dict[str, Any]) -> list[str]:
+    tokens: list[str] = []
+
+    def _add(value: Any) -> None:
+        if isinstance(value, str):
+            text = value.strip()
+            if text and text not in tokens:
+                tokens.append(text)
+        elif isinstance(value, dict):
+            for v in value.values():
+                _add(v)
+        elif isinstance(value, (list, tuple)):
+            for v in value:
+                _add(v)
+
+    literals = candidate.get("literal_params") or {}
+    if isinstance(literals, dict):
+        for key, value in literals.items():
+            key_text = str(key).strip().lower()
+            if key_text not in LITERAL_PARAM_KEYS:
+                continue
+            if isinstance(value, str):
+                text = value.strip()
+                if not text:
+                    continue
+                low = text.lower()
+                if low == key_text or low in _PLACEHOLDER_VALUES:
+                    continue
+                _add(text)
+            else:
+                _add(value)
+    elif literals:
+        _add(literals)
+    for key in ("mode", "curve"):
+        value = seed.get(key)
+        if isinstance(value, str):
+            _add(value)
+    return tokens
+
+
+def _filter_imports(imports: list[Any], calls: list[str], literal_tokens: list[str],
+                    primitive_seed: Optional[str]) -> list[str]:
+    raw = [str(x) for x in imports or [] if str(x).strip()]
+    tokens: set[str] = set()
+    for value in calls + literal_tokens + ([primitive_seed] if primitive_seed else []):
+        for part in re.split(r"[^A-Za-z0-9]+", str(value)):
+            part = part.strip().lower()
+            if len(part) >= 3:
+                tokens.add(part)
+    matched = [line for line in raw
+               if any(tok in line.lower() for tok in tokens)]
+    if matched:
+        return matched[:20]
+    # If tokens do not identify a specific import, keep a small local window
+    # rather than the full file import list.
+    return raw[:10]
+
+
+def _extract_line_context(preview: str, target_line: int,
+                          radius: int = 5) -> tuple[str, str]:
+    numbered: dict[int, str] = {}
+    for line in str(preview or "").splitlines():
+        match = re.match(r"^\s*(\d+)\s*\|\s?(.*)$", line)
+        if match:
+            numbered[int(match.group(1))] = match.group(2)
+    if numbered:
+        if target_line > 0:
+            selected = [f"{n}: {numbered[n]}" for n in sorted(numbered)
+                        if abs(n - target_line) <= radius]
+        else:
+            selected = []
+        return "\n".join(selected), numbered.get(target_line, "")
+    # Fallback for plain preview text (no line-number prefix).
+    raw = str(preview or "").splitlines()
+    if not raw:
+        return "", ""
+    if target_line <= 0:
+        return "\n".join(raw[:2 * radius + 1]), ""
+    idx = max(0, target_line - 1)
+    lo = max(0, idx - radius)
+    hi = min(len(raw), idx + radius + 1)
+    return "\n".join(raw[lo:hi]), (raw[idx] if idx < len(raw) else "")
+
+
+@dataclass
+class KnowledgeQuery:
+    """Ticket-anchored retrieval query (R2/R3).
+
+    The legacy ``lookup(query_string, context=...)`` path is kept for tools and
+    tests; S0 uses this structured form so retrieval never scans a whole
+    ±25-line window or all repository imports as context cues.
+    """
+
+    calls: list[str] = field(default_factory=list)
+    literal_tokens: list[str] = field(default_factory=list)
+    imports: list[str] = field(default_factory=list)
+    local_context: str = ""
+    primitive_seed: Optional[str] = None
+    mode_seed: Optional[str] = None
+    file: str = ""
+    line: int = 0
+    line_content: str = ""
+    enclosing_scope: str = ""
+    query_text: str = ""
+    legacy: bool = False
+
+    def to_context(self) -> dict[str, Any]:
+        return {
+            "calls": list(self.calls),
+            "literal_tokens": list(self.literal_tokens),
+            "imports": list(self.imports),
+            "local_context": self.local_context,
+            "primitive_seed": self.primitive_seed,
+            "mode_seed": self.mode_seed,
+            "file": self.file,
+            "line": self.line,
+            "line_content": self.line_content,
+            "enclosing_scope": self.enclosing_scope,
+        }
+
+
+def build_ticket_query(
+    ticket: Any,
+    preview: str,
+    map_context: Optional[dict[str, Any]] = None,
+    seed: Optional[dict[str, Any]] = None,
+    *,
+    radius: int = 5,
+) -> KnowledgeQuery:
+    candidate = _candidate_dict(ticket)
+    seed_dict = dict(seed or {})
+    call = str(candidate.get("call") or "").strip()
+    calls = [call] if call else []
+    literal_tokens = _literal_tokens(candidate, seed_dict)
+    raw_primitive = seed_dict.get("primitive") or candidate.get("primitive")
+    primitive_seed: Optional[str] = None
+    if raw_primitive is not None and str(raw_primitive).strip():
+        text = str(raw_primitive).strip()
+        if text.upper() not in {"UNKNOWN", "NONE", "NULL", "N/A"}:
+            primitive_seed = text
+    mode_seed = seed_dict.get("mode")
+    mode_seed = str(mode_seed).strip() if isinstance(mode_seed, str) and mode_seed.strip() else None
+    map_context = map_context or {}
+    imports = _filter_imports(
+        list(map_context.get("imports") or []), calls, literal_tokens, primitive_seed)
+    file_rel = str(_tget(ticket, "file", "") or "")
+    try:
+        line = int(_tget(ticket, "line", 0) or 0)
+    except (TypeError, ValueError):
+        line = 0
+    local_context, line_content = _extract_line_context(preview, line, radius=radius)
+    return KnowledgeQuery(
+        calls=calls,
+        literal_tokens=literal_tokens,
+        imports=imports,
+        local_context=local_context,
+        primitive_seed=primitive_seed,
+        mode_seed=mode_seed,
+        file=file_rel,
+        line=line,
+        line_content=line_content,
+        enclosing_scope=str(map_context.get("enclosing_scope") or ""),
+        query_text=call or file_rel,
+        legacy=False,
+    )
+
+
 @dataclass
 class KnowledgeEvidence:
     """An evidence unit backed by a public source quote (kind=knowledge)."""
@@ -452,47 +647,96 @@ class KnowledgeBase:
     # -- retrieval ---------------------------------------------------------
 
     @staticmethod
-    def _context_parts(query: str, context: Any) -> tuple[list[str], list[str], str, str]:
-        calls: list[str] = []
-        imports: list[str] = []
-        parts: list[str] = []
-        if isinstance(context, dict):
-            raw_calls = context.get("calls") or context.get("calls_any") or []
-            if isinstance(raw_calls, str):
-                raw_calls = [raw_calls]
-            calls = [str(x) for x in raw_calls]
-            raw_imports = context.get("imports") or context.get("imports_any") or []
-            if isinstance(raw_imports, str):
-                raw_imports = [raw_imports]
-            imports = [str(x) for x in raw_imports]
-            for key, value in context.items():
-                if key in {"calls", "imports", "calls_any", "imports_any"}:
-                    continue
-                if value is None:
-                    continue
-                if isinstance(value, (list, tuple)):
-                    parts.extend(str(x) for x in value)
-                else:
-                    parts.append(str(value))
-        elif context:
-            parts.append(str(context))
-        q = str(query or "")
-        all_text = " ".join([q] + calls + imports + parts).lower()
-        call_text = " ".join([q] + calls).lower()
-        return calls, imports, all_text, call_text
+    def _query_from_inputs(query: KnowledgeQuery | str, context: Any) -> KnowledgeQuery:
+        if isinstance(query, KnowledgeQuery):
+            return query
+        qtext = str(query or "")
+        if not isinstance(context, dict):
+            return KnowledgeQuery(
+                literal_tokens=[qtext] if qtext else [],
+                local_context=str(context or ""),
+                query_text=qtext,
+                legacy=True,
+            )
 
-    def _score_entry(self, entry: dict[str, Any], query: str, context: Any) -> Optional[tuple[float, dict[str, Any]]]:
+        def _as_list(value: Any) -> list[str]:
+            if value is None:
+                return []
+            if isinstance(value, str):
+                return [value]
+            if isinstance(value, (list, tuple)):
+                return [str(x) for x in value]
+            return [str(value)]
+
+        calls = _as_list(context.get("calls") or context.get("calls_any") or [])
+        imports = _as_list(context.get("imports") or context.get("imports_any") or [])
+        structured = any(key in context for key in (
+            "literal_tokens", "local_context", "primitive_seed", "mode_seed",
+            "line_content", "enclosing_scope", "line",
+        ))
+        if structured:
+            try:
+                line = int(context.get("line") or 0)
+            except (TypeError, ValueError):
+                line = 0
+            return KnowledgeQuery(
+                calls=calls,
+                literal_tokens=_as_list(context.get("literal_tokens") or []),
+                imports=imports,
+                local_context=str(context.get("local_context") or ""),
+                primitive_seed=context.get("primitive_seed") or context.get("primitive"),
+                mode_seed=context.get("mode_seed"),
+                file=str(context.get("file") or ""),
+                line=line,
+                line_content=str(context.get("line_content") or ""),
+                enclosing_scope=str(context.get("enclosing_scope") or ""),
+                query_text=qtext,
+                legacy=False,
+            )
+        # Legacy API: query string + free-form context (used by tools/tests).
+        try:
+            line = int(context.get("line") or 0)
+        except (TypeError, ValueError):
+            line = 0
+        return KnowledgeQuery(
+            calls=calls,
+            literal_tokens=[qtext] if qtext else [],
+            imports=imports,
+            local_context=str(context.get("context") or context.get("local_context") or ""),
+            primitive_seed=context.get("primitive_seed") or context.get("primitive"),
+            mode_seed=context.get("mode_seed"),
+            file=str(context.get("file") or ""),
+            line=line,
+            line_content=str(context.get("line_content") or ""),
+            enclosing_scope=str(context.get("enclosing_scope") or ""),
+            query_text=qtext,
+            legacy=True,
+        )
+
+    def _score_entry(
+        self,
+        entry: dict[str, Any],
+        query: KnowledgeQuery,
+    ) -> Optional[tuple[float, dict[str, Any]]]:
         match = entry.get("match") or {}
-        calls, imports, all_text, call_text = self._context_parts(query, context)
+        calls_text = " ".join([query.query_text] + query.calls).lower()
+        literal_text = " ".join(
+            query.literal_tokens + ([query.query_text] if query.legacy else [])
+        ).lower()
+        local_text = " ".join([
+            query.file, query.local_context, query.line_content, query.enclosing_scope,
+        ]).lower()
+        imports_text = " ".join(query.imports).lower()
         score = 0.0
         detail: dict[str, Any] = {}
 
         if match.get("calls_any"):
             cues = [str(c).lower() for c in match["calls_any"]]
-            exact = any(cue == str(call).strip().lower() for cue in cues for call in calls)
-            if not exact:
-                exact = any(cue == str(query or "").strip().lower() for cue in cues)
-            sub = any(_cue_matches(cue, call_text) for cue in cues)
+            exact = any(cue == str(call).strip().lower() for cue in cues
+                        for call in query.calls)
+            if not exact and query.legacy:
+                exact = any(cue == query.query_text.strip().lower() for cue in cues)
+            sub = any(_cue_matches(cue, calls_text) for cue in cues)
             if not (exact or sub):
                 return None
             score += 100.0 if exact else 80.0
@@ -500,8 +744,9 @@ class KnowledgeBase:
 
         if match.get("imports_any"):
             cues = [str(c).lower() for c in match["imports_any"]]
-            exact = any(cue == str(imp).strip().lower() for cue in cues for imp in imports)
-            sub = any(_cue_matches(cue, all_text) for cue in cues)
+            exact = any(cue == str(imp).strip().lower() for cue in cues
+                        for imp in query.imports)
+            sub = any(_cue_matches(cue, imports_text) for cue in cues)
             if not (exact or sub):
                 return None
             score += 30.0 if exact else 20.0
@@ -509,12 +754,26 @@ class KnowledgeBase:
 
         if match.get("context_any"):
             cues = [str(c).lower() for c in match["context_any"]]
-            hits = [cue for cue in cues if _cue_matches(cue, all_text)]
-            if not hits:
+            literal_hits = [cue for cue in cues if _cue_matches(cue, literal_text)]
+            local_hits = [cue for cue in cues if _cue_matches(cue, local_text)]
+            if query.literal_tokens:
+                # If the locator provided literal params (e.g. transformation /
+                # algorithm), a local-window word alone is not an anchor: it
+                # would pick sibling algorithms from the same source block.
+                if not literal_hits and not (detail.get("call") and local_hits):
+                    return None
+            if not literal_hits and not local_hits:
                 return None
-            best = max(hits, key=len)
-            score += 40.0 + min(len(best), 120)
-            detail["context"] = best
+            if literal_hits:
+                best = max(literal_hits, key=len)
+                score += 95.0 + min(len(best), 80)
+                detail["literal"] = best
+                if local_hits:
+                    detail["local_context"] = max(local_hits, key=len)
+            else:
+                best = max(local_hits, key=len)
+                score += 40.0 + min(len(best), 120)
+                detail["context"] = best
 
         if score <= 0:
             return None
@@ -522,7 +781,7 @@ class KnowledgeBase:
 
     def lookup(
         self,
-        query: str = "",
+        query: KnowledgeQuery | str = "",
         *,
         kind: str = "any",
         context: Any = None,
@@ -530,7 +789,14 @@ class KnowledgeBase:
         verified_only: bool = True,
         relative_cutoff: float = 0.5,
     ) -> list[KnowledgeEvidence]:
-        """Deterministic structured lookup: exact call > import > context cue."""
+        """Deterministic ticket-anchored lookup (R2/R3).
+
+        Scoring priority: exact call > literal token > call substring/import >
+        line-local context.  Generic context hits outside the target line are
+        ignored; entries whose primitive assertion conflicts with the seed
+        primitive are filtered; when the seed primitive is unknown, only
+        call/literal-anchored hits are eligible.
+        """
         if kind not in ALLOWED_KINDS:
             raise KnowledgeError(f"unsupported kind {kind!r}; expected one of {sorted(ALLOWED_KINDS)}")
         try:
@@ -540,14 +806,35 @@ class KnowledgeBase:
         if top_k == 0:
             return []
 
+        q = self._query_from_inputs(query, context)
+        seed_primitive = None
+        if q.primitive_seed is not None:
+            text = str(q.primitive_seed).strip().lower()
+            if text and text not in {"unknown", "none", "null", "n/a"}:
+                seed_primitive = text
+
         scored: list[tuple[float, float, str, dict[str, Any], dict[str, Any]]] = []
         for entry in self.entries:
             if kind != "any" and entry.get("kind") != kind:
                 continue
-            result = self._score_entry(entry, query, context)
+            result = self._score_entry(entry, q)
             if result is None:
                 continue
             score, detail = result
+            assertions = entry.get("assertions") or {}
+            entry_primitive = assertions.get("primitive")
+            if (seed_primitive is not None and entry_primitive is not None
+                    and str(entry_primitive).strip().lower() != seed_primitive):
+                continue
+            allowed_modes = (entry.get("constraints") or {}).get("allowed_modes") or []
+            if seed_primitive is not None and allowed_modes:
+                if not any(str(mode).strip().lower().startswith(seed_primitive)
+                           for mode in allowed_modes):
+                    continue
+            if seed_primitive is None and not (detail.get("call") or detail.get("literal")):
+                # Seed unknown: require call- or literal-anchored evidence;
+                # never inject from a line-local word alone.
+                continue
             scored.append((score, float(entry.get("confidence") or 0.0),
                            str(entry.get("kb_id") or ""), entry, detail))
         scored.sort(key=lambda x: (-x[0], -x[1], x[2]))
@@ -556,7 +843,16 @@ class KnowledgeBase:
             scored = [item for item in scored if item[0] >= floor]
 
         hits: list[KnowledgeEvidence] = []
+        seen_signatures: set[tuple[str, str]] = set()
         for score, _conf, _kid, entry, detail in scored:
+            assertions = entry.get("assertions") or {}
+            constraints = entry.get("constraints") or {}
+            signature = (
+                json.dumps(assertions, sort_keys=True, ensure_ascii=False),
+                json.dumps(constraints, sort_keys=True, ensure_ascii=False),
+            )
+            if signature in seen_signatures:
+                continue
             evidence = KnowledgeEvidence.from_entry(
                 entry,
                 evidence_id=f"ev_kb_{len(hits) + 1}",
@@ -568,6 +864,7 @@ class KnowledgeBase:
                 if not result.passed:
                     continue
                 evidence.verified = True
+            seen_signatures.add(signature)
             hits.append(evidence)
             if len(hits) >= top_k:
                 break
