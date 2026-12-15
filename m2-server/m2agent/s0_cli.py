@@ -25,6 +25,11 @@ def _load(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
+def _kb_hit_count(result) -> int:
+    """Knowledge hints live on S0Result.knowledge_hints since R4."""
+    return len(getattr(result, "knowledge_hints", []) or [])
+
+
 def _load_scaffold_config(path: str | Path) -> dict:
     """Accept both a bare config and an exported candidate wrapper."""
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -181,8 +186,8 @@ def main(argv: list[str] | None = None) -> int:
             method = result.usage_resolution.method if result.usage_resolution else "none"
             usage_counts[method] += 1
             resolution_counts[result.resolution_status()] += 1
-            kb_hits = sum(1 for e in result.evidence
-                          if getattr(e, "kind", "") == "knowledge")
+            # R4: knowledge lives in result.knowledge_hints, not evidence.
+            kb_hits = _kb_hit_count(result)
             knowledge_counts[kb_hits] += 1
             print(f"[{i}/{len(tickets)}] {ticket['ticket_id']} {result.status} "
                   f"rounds={result.rounds} tools={result.tool_calls} "

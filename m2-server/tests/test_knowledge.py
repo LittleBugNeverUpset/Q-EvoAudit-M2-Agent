@@ -249,6 +249,8 @@ def test_s0_injects_knowledge_evidence_and_prompt_rules(tmp_path):
     row = result.to_dict()
     assert row["knowledge_hints"][0]["kind"] == "knowledge"
     assert all(e.get("kind") != "knowledge" for e in row["evidence"])
+    from m2agent.s0_cli import _kb_hit_count
+    assert _kb_hit_count(result) == len(result.knowledge_hints) == 1
 
     messages = build_messages(
         _ticket(), {"imports": [], "classes": []}, result.evidence,
