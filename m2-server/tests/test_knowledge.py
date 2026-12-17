@@ -77,6 +77,41 @@ def test_lookup_respects_token_boundaries():
     assert all(h.kb_id != "kb_v1_pyca_aesgcm" for h in siv_hits)
 
 
+def test_legacy_lookup_with_primitive_seed_still_uses_context():
+    kb = _kb()
+    hits = kb.lookup(
+        "Cipher.getInstance",
+        context={"calls": ["Cipher.getInstance"], "context": "AES/GCM/NoPadding",
+                 "primitive_seed": "AES"},
+        top_k=3,
+    )
+    assert hits and hits[0].kb_id == "kb_v1_jca_aes_gcm_nopadding"
+    evp = kb.lookup("EVP_aes_256_cbc", context={"context": "OpenSSL EVP_aes_256_cbc()"},
+                    top_k=3)
+    assert evp and evp[0].kb_id == "kb_v1_openssl_aes256cbc"
+
+
+def test_kb_v2_loads_and_verifies():
+    kb_v2_path = Path(__file__).resolve().parents[1] / "data" / "knowledge" / "crypto_kb_v2.jsonl"
+    kb = KnowledgeBase(kb_v2_path)
+    assert len(kb) == 244
+    bad = []
+    for entry in kb.entries:
+        result = kb.verify_entry(entry)
+        if not result.passed:
+            bad.append((entry["kb_id"], result.reason))
+    assert bad == []
+    hits = kb.lookup(
+        "Cipher.getInstance",
+        context={"calls": ["Cipher.getInstance"], "context": "AES/GCM/NoPadding",
+                 "literal_tokens": ["AES/GCM/NoPadding"],
+                 "local_context": "Cipher.getInstance(\"AES/GCM/NoPadding\")",
+                 "primitive_seed": "AES"},
+        top_k=1,
+    )
+    assert hits and hits[0].kb_id == "kb_v1_jca_aes_gcm_nopadding"
+
+
 def test_lookup_exact_api_returns_verified_knowledge_evidence():
     kb = _kb()
     hits = kb.lookup(
@@ -262,6 +297,10 @@ def test_s0_injects_knowledge_evidence_and_prompt_rules(tmp_path):
     plain = build_messages(_ticket(), {"imports": [], "classes": []}, result.evidence, seed={})
     assert "Knowledge evidence rules" not in plain[0]["content"]
     assert "Knowledge hints" not in plain[1]["content"]
+    empty_kb = build_messages(
+        _ticket(), {"imports": [], "classes": []}, result.evidence,
+        seed={}, knowledge_enabled=True, knowledge_hints=[])
+    assert empty_kb == plain
 
 
 def test_knowledge_cannot_support_crypto_fact_fields(tmp_path):

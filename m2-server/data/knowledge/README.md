@@ -1,21 +1,48 @@
-# Crypto KB v1（D13.2 接入版）
+# Crypto KB v2（当前正式候选，2026-12-17 已复核）
 
-> 结构化密码语义知识库，供 `lookup_knowledge` 工具使用。  
+> 结构化密码语义知识库，供 `lookup_knowledge` 工具使用。
 > 不是标签库，不是 RAG 文档堆；是带 source/quote/supports 的**可验证条目**。
+> KB v1 保留为历史冻结版本；KB v2 尚未运行新的模型 baseline。
 
 ## 文件
 
 | 文件 | 内容 |
 |------|------|
-| `crypto_kb_v1.jsonl` | **103 条 reviewed exact-quote 知识条目** |
-| `crypto_kb_v1_manifest.json` | 数量/类型/复核统计/SHA-256 |
-| `crypto_kb_query_eval_v1.jsonl` | 50 条 query → expected KB |
-| `sources/*.txt` | 本地公开文档文本快照（用于 quote 校验） |
+| `crypto_kb_v2.jsonl` | **244 条 reviewed exact-quote KB v2** |
+| `crypto_kb_v2_manifest.json` | 数量/类型/复核统计/SHA-256 |
+| `crypto_kb_v2_final_validation.json` | 合并后 final validation |
+| `sources/*.txt` | 36 个公开文档文本快照（含 3 个新增来源） |
 | `sources/manifest.json` | URL/license/sha256/snapshot |
-| `crypto_kb_v0.jsonl` | 旧 seed（仅历史/集成测试，不能用于 baseline） |
-| `crypto_kb_query_eval_v0.jsonl` | v0 seed query eval |
+| `crypto_kb_v1.jsonl` | 103 条历史冻结 v1 |
+| `crypto_kb_v1_manifest.json` | v1 manifest |
+| `crypto_kb_v1_query_eval.json` | v1 query eval 报告 |
+| `crypto_kb_v0.jsonl` | 旧 seed（仅历史/集成测试） |
 
-## v1 规模
+## v2 规模
+
+```text
+entries = 244
+kinds: api 162 / parameter 29 / protocol 38 / standard 15
+exact_quotes = 244/244
+supports: primitive 160 / mode 73 / curve 3 / key_size 1 / usage 10
+review: 254 = 238 accept + 6 revise + 10 needs_source (excluded)
+```
+
+待测命令：
+
+```bash
+# 离线检索审计（不调用模型）
+cd /home/littlebug/WorkSpace/SearchReport/RSI
+conda run -n Q-EvoAudit_env python data-module/tools/audit_w4_d13r_retrieval.py \
+  --kb deploy/m2-server/data/knowledge/crypto_kb_v2.jsonl \
+  --out-json data-module/eval/w4_d13r_retrieval_audit_v2.json \
+  --out-md docs/analysis/w4-d13r-retrieval-audit-v2.md
+
+# 服务器运行 KB v2 时设置：
+# KNOWLEDGE_BASE=data/knowledge/crypto_kb_v2.jsonl
+```
+
+## v1 规模（历史）
 
 ```text
 entries = 103

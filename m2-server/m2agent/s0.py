@@ -1493,7 +1493,11 @@ def build_messages(
         + "\n\nSource evidence:\n" + json.dumps([e.to_prompt_dict() for e in evidence], ensure_ascii=False, indent=2)
     )
     hints = list(knowledge_hints or [])
-    if hints or knowledge_enabled:
+    # Keep the prompt byte-identical to the no-KB prompt when no knowledge
+    # hint matched; otherwise KB-enabled runs with empty hints are confounded
+    # with a prompt-template change.
+    has_knowledge_hints = bool(hints)
+    if has_knowledge_hints:
         user += (
             "\n\nKnowledge hints (semantic hints only, NOT source evidence; "
             "never cite these ids in field_evidence for crypto fact fields):\n"
@@ -1502,7 +1506,7 @@ def build_messages(
     if feedback:
         user += "\n\nPrevious validation feedback (fix these or emit a gap):\n- " + "\n- ".join(feedback)
     user += "\n\nSynthesize the fact or list the missing evidence gaps."
-    system = SYSTEM_PROMPT + (KNOWLEDGE_RULES if knowledge_enabled else "")
+    system = SYSTEM_PROMPT + (KNOWLEDGE_RULES if has_knowledge_hints else "")
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 

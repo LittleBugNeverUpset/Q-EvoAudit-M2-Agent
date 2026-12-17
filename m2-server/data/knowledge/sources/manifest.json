@@ -395,6 +395,45 @@
       "text": "data-module/knowledge_base/sources/jca_standard_names.txt",
       "sha256": "2c357e3a7ce4243302083d2ae7971fe7215cc9a3f6a47db7223d1d7cd48810f0",
       "chars": 88044
+    },
+    {
+      "source_id": "openssl_rsa_keygen",
+      "url": "https://docs.openssl.org/master/man3/RSA_generate_key/",
+      "landing_page": "https://docs.openssl.org/master/man3/RSA_generate_key/",
+      "kind": "html",
+      "license": "Apache-2.0",
+      "status": "ok",
+      "raw": "data-module/knowledge_base/sources/raw/openssl_rsa_keygen.html",
+      "text": "data-module/knowledge_base/sources/openssl_rsa_keygen.txt",
+      "sha256": "cb7b9f0e6c76fe9fe23fc0081e2da3a84c3956d860ccc4d142e3a6f6cded4eeb",
+      "chars": 3770,
+      "retrieved_at": "2026-12-17T10:46:01+00:00"
+    },
+    {
+      "source_id": "openssl_evp_pkey_rsa",
+      "url": "https://docs.openssl.org/master/man7/EVP_PKEY-RSA/",
+      "landing_page": "https://docs.openssl.org/master/man7/EVP_PKEY-RSA/",
+      "kind": "html",
+      "license": "Apache-2.0",
+      "status": "ok",
+      "raw": "data-module/knowledge_base/sources/raw/openssl_evp_pkey_rsa.html",
+      "text": "data-module/knowledge_base/sources/openssl_evp_pkey_rsa.txt",
+      "sha256": "2899abfe682d46c30b31a4d2ec816e9d8034f8b0db047b76ffd68108426c3cf1",
+      "chars": 10076,
+      "retrieved_at": "2026-12-17T10:46:01+00:00"
+    },
+    {
+      "source_id": "nist_ir8547_final",
+      "url": "https://nvlpubs.nist.gov/nistpubs/ir/2026/NIST.IR.8547.pdf",
+      "landing_page": "https://csrc.nist.gov/pubs/ir/8547/final",
+      "kind": "pdf",
+      "license": "public domain",
+      "status": "ok",
+      "raw": "data-module/knowledge_base/sources/raw/nist_ir8547_final.pdf",
+      "text": "data-module/knowledge_base/sources/nist_ir8547_final.txt",
+      "sha256": "3049cdfdd7c20417cf588a3d55ace6e8813982d1499502b7ef69e9593b2dc280",
+      "chars": 79398,
+      "retrieved_at": "2026-12-17T10:46:01+00:00"
     }
   ]
 }

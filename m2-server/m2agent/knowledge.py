@@ -45,7 +45,17 @@ def _cue_matches(cue: str, text: str) -> bool:
     pattern = _cue_pattern(cue)
     if pattern is None:
         return False
-    return bool(pattern.search(str(text or "").lower()))
+    haystack = str(text or "").lower()
+    if pattern.search(haystack):
+        return True
+    # OpenSSL manpage/source cues often include a trailing "()" while code
+    # tokens and queries omit it; accept both forms.
+    norm = " ".join(str(cue or "").strip().lower().split())
+    if norm.endswith("()"):
+        alt = _cue_pattern(norm[:-2])
+        if alt is not None and alt.search(haystack):
+            return True
+    return False
 
 
 class KnowledgeError(RuntimeError):
@@ -670,9 +680,13 @@ class KnowledgeBase:
 
         calls = _as_list(context.get("calls") or context.get("calls_any") or [])
         imports = _as_list(context.get("imports") or context.get("imports_any") or [])
+        # Only treat the context as a ticket-anchored structured query when it
+        # carries the structured fields produced by build_ticket_query().  A
+        # legacy tool call may pass calls/context/primitive_seed together and
+        # must still be able to use its free-form context string.
         structured = any(key in context for key in (
-            "literal_tokens", "local_context", "primitive_seed", "mode_seed",
-            "line_content", "enclosing_scope", "line",
+            "literal_tokens", "local_context", "line_content",
+            "enclosing_scope", "line",
         ))
         if structured:
             try:
@@ -734,7 +748,7 @@ class KnowledgeBase:
             cues = [str(c).lower() for c in match["calls_any"]]
             exact = any(cue == str(call).strip().lower() for cue in cues
                         for call in query.calls)
-            if not exact and query.legacy:
+            if not exact and (query.legacy or not query.calls):
                 exact = any(cue == query.query_text.strip().lower() for cue in cues)
             sub = any(_cue_matches(cue, calls_text) for cue in cues)
             if not (exact or sub):
